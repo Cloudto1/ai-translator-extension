@@ -10,7 +10,7 @@
 <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
 <link rel="icon" type="image/png" sizes="48x48" href="icons/icon48.png">
 <link rel="apple-touch-icon" href="icons/icon128.png">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261118b">
 </head>
 <body>
 <a class="skip-link" href="#main">跳到主要内容</a>
@@ -124,20 +124,38 @@
           </div>
           <span class="reader__lang">English → 简体中文</span>
         </div>
-        <article class="reader__body">
-          <h2 class="pair pair--title">
-            <span class="s" lang="en">Webb peers deeper into the early universe</span>
-            <span class="t" lang="zh-CN">韦布望远镜看得更深，直抵早期宇宙</span>
-          </h2>
-          <p class="pair">
-            <span class="s" lang="en">The telescope has captured the sharpest infrared image of distant galaxies to date.</span>
-            <span class="t" lang="zh-CN">这台望远镜拍下了迄今最清晰的遥远星系红外图像。</span>
-          </p>
-          <p class="pair">
-            <span class="s" lang="en">Some of them formed only 300 million years after the Big Bang — far earlier than models predicted.</span>
-            <span class="t" lang="zh-CN">其中一些星系在大爆炸后仅 3 亿年就已形成，远早于模型的预测。</span>
-          </p>
-        </article>
+        <div class="reader__stage">
+          <!-- 占位副本：始终按内容最高的「双语对照」布局撑住卡片高度，
+               切换「原文 / 仅译文」时卡片外框不动，页面不会跟着跳动。 -->
+          <article class="reader__body reader__sizer" aria-hidden="true">
+            <h2 class="pair pair--title">
+              <span class="s" lang="en">Webb peers deeper into the early universe</span>
+              <span class="t" lang="zh-CN">韦布望远镜看得更深，直抵早期宇宙</span>
+            </h2>
+            <p class="pair">
+              <span class="s" lang="en">The telescope has captured the sharpest infrared image of distant galaxies to date.</span>
+              <span class="t" lang="zh-CN">这台望远镜拍下了迄今最清晰的遥远星系红外图像。</span>
+            </p>
+            <p class="pair">
+              <span class="s" lang="en">Some of them formed only 300 million years after the Big Bang — far earlier than models predicted.</span>
+              <span class="t" lang="zh-CN">其中一些星系在大爆炸后仅 3 亿年就已形成，远早于模型的预测。</span>
+            </p>
+          </article>
+          <article class="reader__body reader__view">
+            <h2 class="pair pair--title">
+              <span class="s" lang="en">Webb peers deeper into the early universe</span>
+              <span class="t" lang="zh-CN">韦布望远镜看得更深，直抵早期宇宙</span>
+            </h2>
+            <p class="pair">
+              <span class="s" lang="en">The telescope has captured the sharpest infrared image of distant galaxies to date.</span>
+              <span class="t" lang="zh-CN">这台望远镜拍下了迄今最清晰的遥远星系红外图像。</span>
+            </p>
+            <p class="pair">
+              <span class="s" lang="en">Some of them formed only 300 million years after the Big Bang — far earlier than models predicted.</span>
+              <span class="t" lang="zh-CN">其中一些星系在大爆炸后仅 3 亿年就已形成，远早于模型的预测。</span>
+            </p>
+          </article>
+        </div>
         <figcaption class="sr-only">示意：同一篇英文文章在原文、双语对照、仅译文三种模式下的显示效果。</figcaption>
       </figure>
     </div>
@@ -303,7 +321,7 @@
   </div>
 </footer>
 
-<script src="script.js"></script>
+<script src="script.js?v=20261118b"></script>
 </body>
 </html>
 
