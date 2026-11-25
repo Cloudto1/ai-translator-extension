@@ -1,8 +1,9 @@
 /**
- * 端到端测试：在真实的 Microsoft Edge（Chromium）中加载扩展，
+ * 端到端测试：在本机 Google Chrome 或 Microsoft Edge 中加载扩展，
  * 验证 popup 配置、全页面翻译、划词翻译、网页总结与错误提示。
  *
- * 运行：npm run test:e2e
+ * 运行：node tests/e2e.run.mjs chrome
+ *       node tests/e2e.run.mjs edge
  */
 
 import http from 'node:http';
@@ -11,10 +12,18 @@ import os from 'node:os';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { resolveBrowserTarget } from './browser-target.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXT_PATH = path.resolve(__dirname, '..');
-const ARTIFACTS = path.join(__dirname, '.artifacts');
+
+const target = resolveBrowserTarget(process.argv[2]);
+if (!target) {
+  process.stderr.write('请指定浏览器：chrome 或 edge。例如：node tests/e2e.run.mjs chrome\n');
+  process.exit(1);
+}
+
+const ARTIFACTS = path.join(__dirname, '.artifacts', target.id);
 fs.mkdirSync(ARTIFACTS, { recursive: true });
 
 // 密钥只从环境变量读取，绝不硬编码（.env 已被 .gitignore 排除）
@@ -306,7 +315,7 @@ async function evalInContentScript(targetPage, expression) {
 /* ---------------------------------------------------------------- */
 
 async function main() {
-  log('\n=== AI 翻译助手 · Edge 端到端测试 ===\n');
+  log(`\n=== AI 翻译助手 · ${target.name} 端到端测试 ===\n`);
 
   // 本地测试站点
   server = http.createServer((req, res) => {
@@ -326,25 +335,39 @@ async function main() {
   baseUrl = `http://127.0.0.1:${port}`;
   log(`本地测试站点：${baseUrl}\n`);
 
-  const launchArgs = [`--disable-extensions-except=${EXT_PATH}`, `--load-extension=${EXT_PATH}`];
+  // Edge 仍认 --load-extension。Google Chrome 137 起正式版会忽略它，
+  // 所以 Chrome 去掉 Playwright 默认的 --disable-extensions，再用 DevTools 装扩展。
+  const edgeLaunchArgs = [`--disable-extensions-except=${EXT_PATH}`, `--load-extension=${EXT_PATH}`];
   const modes = [
-    { label: 'Edge headless（新无头模式）', opts: { channel: 'msedge', headless: true } },
-    { label: 'Edge 有界面模式', opts: { channel: 'msedge', headless: false } },
-    { label: 'Chromium 无头模式', opts: { headless: true } },
+    { label: `${target.name} 无头模式`, headless: true },
+    { label: `${target.name} 有界面模式`, headless: false },
   ];
+  const launchFailures = [];
 
   for (const mode of modes) {
-    const userDataDir = path.join(os.tmpdir(), `ait-e2e-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    const userDataDir = path.join(os.tmpdir(), `ait-e2e-${target.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     try {
-      ctx = await chromium.launchPersistentContext(userDataDir, {
-        ...mode.opts,
-        args: launchArgs,
+      const launchOptions = {
+        channel: target.channel,
+        headless: mode.headless,
         viewport: { width: 1280, height: 860 },
-      });
+      };
+      if (target.id === 'chrome') launchOptions.ignoreDefaultArgs = ['--disable-extensions'];
+      else launchOptions.args = edgeLaunchArgs;
+      ctx = await chromium.launchPersistentContext(userDataDir, launchOptions);
+      if (target.id === 'chrome') {
+        const session = await ctx.browser().newBrowserCDPSession();
+        try {
+          await session.send('Extensions.loadUnpacked', { path: EXT_PATH });
+        } finally {
+          await session.detach().catch(() => {});
+        }
+      }
       sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 15000 }).catch(() => null));
       if (!sw) {
         await ctx.close();
         ctx = null;
+        launchFailures.push(`${mode.label}：未能加载扩展`);
         log(`  · ${mode.label} 未能加载扩展，尝试下一种模式`);
         continue;
       }
@@ -352,12 +375,16 @@ async function main() {
       log(`  · 浏览器模式：${mode.label}`);
       break;
     } catch (err) {
+      await ctx?.close().catch(() => {});
       ctx = null;
-      log(`  · ${mode.label} 启动失败：${String(err.message).split('\n')[0]}`);
+      sw = null;
+      const reason = String(err.message).split('\n')[0];
+      launchFailures.push(`${mode.label}：${reason}`);
+      log(`  · ${mode.label} 启动失败：${reason}`);
     }
   }
 
-  assert(ctx && sw, '无法在浏览器中加载扩展，请确认已安装 Microsoft Edge (Chromium)');
+  assert(ctx && sw, `无法在 ${target.name} 中加载扩展。\n${launchFailures.join('\n')}`);
   extensionId = new URL(sw.url()).host;
   assert(extensionId && extensionId.length > 10, '无法获取扩展 ID');
   log(`扩展已加载，ID = ${extensionId}\n`);

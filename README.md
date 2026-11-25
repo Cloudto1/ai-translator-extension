@@ -15,10 +15,14 @@
 | Token 统计 | 统计调用次数、总 Token（输入 / 输出）、翻译字符数与平均耗时，含近 7/14/30 天趋势图、按功能与按模型分布 |
 | 快捷入口 | 扩展弹窗、右键菜单、可自定义快捷键（默认 `Alt+Y` 整页 / `Alt+Shift+S` 总结 / `Alt+Shift+E` 划词） |
 
-## 安装（Edge）
+## 安装（Chrome / Edge）
 
-1. 打开 `edge://extensions/`，开启左下角的 **开发人员模式**。
-2. 点击 **加载解压缩的扩展**，选择本项目根目录（含 `manifest.json` 的目录）。
+1. 打开扩展管理页，并打开开发者模式开关。
+   - **Chrome**：地址栏输入 `chrome://extensions/`，打开 **开发者模式**。
+   - **Edge**：地址栏输入 `edge://extensions/`，打开 **开发人员模式**。
+2. 加载本项目根目录（含 `manifest.json` 的目录）。
+   - **Chrome**：点击 **加载已解压的扩展程序**。
+   - **Edge**：点击 **加载解压缩的扩展**。
 3. 点击工具栏中的扩展图标，在弹出的 **设置** 页填写：
    - **API Key**：如 `sk-xxxxxxxx`
    - **Base URL**：如 `https://api.deepseek.com`（可填 OpenAI、DeepSeek、各类网关地址）
@@ -40,7 +44,8 @@
 打开方式（任选其一）：
 
 - 点击扩展弹窗底部的 **打开管理面板**
-- `edge://extensions/` → 找到本扩展 → **详细信息** → **扩展选项**
+- **Chrome**：`chrome://extensions/` → 找到本扩展 → **详情** → **扩展程序选项**
+- **Edge**：`edge://extensions/` → 找到本扩展 → **详细信息** → **扩展选项**
 - 右键扩展图标 → **选项**
 
 面板包含四个页面：
@@ -92,7 +97,9 @@ tests/
   unit.test.mjs                   离线单元测试
   robustness.test.mjs             离线回归测试（鉴权 / API 容错 / 失败处理，全部桩 fetch）
   integration.test.mjs            真实 API 集成测试
-  e2e.run.mjs                     Edge 端到端测试（真实加载扩展）
+  browser-target.mjs              端到端要启动的浏览器（chrome / edge）
+  browser-target.test.mjs         浏览器参数解析
+  e2e.run.mjs                     Chrome / Edge 端到端测试（真实加载扩展）
 ```
 
 设计要点：
@@ -110,14 +117,16 @@ tests/
 npm install          # 安装测试依赖（playwright）
 npm test             # 单元测试 + 真实 API 集成测试
 npm run test:unit    # 仅离线单元测试
-npm run test:e2e     # 在真实 Edge 中加载扩展跑端到端测试
-npm run test:site    # 在 Edge 中验收官网（docs/）
+npm run test:e2e         # 先在 Google Chrome、再在 Microsoft Edge 中加载扩展跑端到端测试
+npm run test:e2e:chrome  # 只在 Google Chrome 中跑端到端测试
+npm run test:e2e:edge    # 只在 Microsoft Edge 中跑端到端测试
+npm run test:site        # 在 Edge 中验收官网（docs/）
 ```
 
-测试规模：**68 项离线测试 + 18 项真实 API 集成测试 + 40 项 Edge 端到端测试 + 21 项官网验收测试**。
+测试规模：**70 项离线测试 + 18 项真实 API 集成测试 + 40 项端到端测试（Chrome 与 Edge 各跑一遍）+ 21 项官网验收测试**。
 
 测试使用的 API 配置可通过环境变量覆盖：`AIT_API_KEY`、`AIT_BASE_URL`、`AIT_MODEL`。
-E2E 测试会自动启动本地站点、在真实 Edge 中加载扩展，覆盖 popup 配置、整页翻译与恢复原文、双语对照、划词翻译（中英双向）、自动划词、网页总结、未配置提示、popup → 后台 → 内容脚本全链路，以及管理面板的统计渲染、语言切换、连接测试、历史记录实时更新、筛选搜索删除与面板入口，截图输出到 `tests/.artifacts/`。
+E2E 测试会自动启动本地站点、在指定浏览器中加载扩展，覆盖 popup 配置、整页翻译与恢复原文、双语对照、划词翻译（中英双向）、自动划词、网页总结、未配置提示、popup → 后台 → 内容脚本全链路，以及管理面板的统计渲染、语言切换、连接测试、历史记录实时更新、筛选搜索删除与面板入口。截图按浏览器分开放到 `tests/.artifacts/chrome/` 与 `tests/.artifacts/edge/`。
 
 ## 兼容性
 
