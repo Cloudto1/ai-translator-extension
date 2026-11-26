@@ -269,10 +269,11 @@ export async function chatCompletion(opts) {
         // 网关忽略了 stream，直接返回了 JSON
         if (stream && contentType.includes('application/json')) {
           const data = await readJson(res);
-          const message = data?.choices?.[0]?.message || {};
+          const choice = data?.choices?.[0];
+          const message = choice?.message || {};
           const content = message.content || '';
           if (content && onDelta) onDelta(content, content);
-          return finalize(content, message.reasoning_content || '', data);
+          return finalize(content, message.reasoning_content || '', data, choice?.finish_reason ?? null, message.refusal || '');
         }
 
         if (!stream) {
@@ -284,6 +285,7 @@ export async function chatCompletion(opts) {
             message.reasoning_content || '',
             data,
             choice?.finish_reason ?? null,
+            message.refusal || '',
           );
         }
 
@@ -323,11 +325,12 @@ async function readJson(res) {
   return data;
 }
 
-function finalize(content, reasoning, data, finishReason) {
+function finalize(content, reasoning, data, finishReason, refusal = '') {
   return {
     content: String(content || ''),
     reasoning,
     finishReason: finishReason ?? data?.choices?.[0]?.finish_reason ?? null,
+    refusal: String(refusal || data?.choices?.[0]?.message?.refusal || ''),
     usage: data?.usage || null,
     model: data?.model || '',
   };

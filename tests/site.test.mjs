@@ -93,16 +93,17 @@ for (const w of [360, 768, 1024, 1440]) {
 test('阅读器演示：原文 / 双语 / 仅译文三种模式切换正确，aria-pressed 同步', async () => {
   const { page, context } = await open();
   const reader = page.locator('[data-demo="page"]');
-  const src = reader.locator('.pair .s');
-  const dst = reader.locator('.pair .t');
+  const view = reader.locator('.reader__view');
+  const src = view.locator('.pair .s');
+  const dst = view.locator('.pair .t');
   const n = await src.count();
   assert.ok(n >= 3 && n === await dst.count(), '每段原文都应有对应译文');
 
   const expect = { source: [n, 0], bilingual: [n, n], target: [0, n] };
   for (const mode of ['source', 'target', 'bilingual']) {
-    await page.click(`[data-mode="${mode}"]`);
+    await reader.locator(`[data-mode="${mode}"]`).click();
     assert.equal(await reader.getAttribute('data-view'), mode);
-    const shown = [await reader.locator('.pair .s:visible').count(), await reader.locator('.pair .t:visible').count()];
+    const shown = [await view.locator('.pair .s:visible').count(), await view.locator('.pair .t:visible').count()];
     assert.deepEqual(shown, expect[mode], `「${mode}」模式显示数量不对`);
     const pressed = await reader.locator('[data-mode]').evaluateAll((els) =>
       els.filter((e) => e.getAttribute('aria-pressed') === 'true').map((e) => e.dataset.mode));

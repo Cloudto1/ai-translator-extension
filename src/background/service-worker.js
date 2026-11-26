@@ -22,10 +22,11 @@ import {
   settingsForContent,
 } from '../lib/access.js';
 import { makeEntry } from '../lib/history.js';
-import { translateTexts, translateOne, resolveRequestLanguagePair } from '../lib/translate.js';
+import { translateTexts, translateOne, translateMangaImage, resolveRequestLanguagePair } from '../lib/translate.js';
 import { summarizePage } from '../lib/summarize.js';
 import { testConnection, normalizeUsage } from '../lib/api.js';
 import { RUNTIME_LIMITS, validateSettings } from '../lib/config.js';
+import { runMangaTranslation } from '../lib/manga.js';
 import {
   siteKeyOf,
   lookupTranslations,
@@ -41,6 +42,7 @@ const MAX_TEXTS_PER_REQUEST = 5000;
 const MENUS = [
   { id: 'ait-translate-selection', title: 'AI 翻译：翻译选中文本', contexts: ['selection'] },
   { id: 'ait-translate-page', title: 'AI 翻译：翻译整个页面', contexts: ['page'] },
+  { id: 'ait-translate-manga', title: 'AI 翻译：翻译漫画', contexts: ['page'] },
   { id: 'ait-summarize-page', title: 'AI 翻译：总结此页面', contexts: ['page'] },
 ];
 
@@ -165,6 +167,10 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }
   if (info.menuItemId === 'ait-summarize-page') {
     notifyTab(tab.id, { type: MSG.CMD_SUMMARIZE_PAGE });
+    return;
+  }
+  if (info.menuItemId === 'ait-translate-manga') {
+    notifyTab(tab.id, { type: MSG.CMD_MANGA_TRANSLATE });
   }
 });
 
@@ -261,6 +267,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (type === MSG.OPEN_OPTIONS) {
     chrome.runtime.openOptionsPage?.();
     return undefined;
+  }
+
+  if (type === MSG.CAPTURE_VIEWPORT) {
+    const windowId = sender?.tab?.windowId;
+    if (windowId == null) {
+      sendResponse({ ok: false, message: '无法截取当前页面' });
+      return false;
+    }
+    chrome.tabs.captureVisibleTab(windowId, { format: 'png' }, (dataUrl) => {
+      const err = chrome.runtime.lastError;
+      if (err || !dataUrl) sendResponse({ ok: false, message: err?.message || '截图失败' });
+      else sendResponse({ ok: true, dataUrl });
+    });
+    return true;
   }
 
   return undefined;
@@ -389,6 +409,60 @@ chrome.runtime.onConnect.addListener((port) => {
             url: meta.url || '',
             title: meta.title || '',
             sourcePreview: texts.join(' '),
+            resultPreview: translations.join(' '),
+          });
+        }
+        return;
+      }
+
+      if (type === REQ.TRANSLATE_MANGA) {
+        const image = String(payload?.image || '');
+        if (!image.startsWith('data:image/') || image.length > 4000000) {
+          const err = new Error('这一页的图片无法发送，请换一页或缩小阅读器后再试。');
+          err.code = 'BAD_REQUEST';
+          throw err;
+        }
+        const pair = resolveRequestLanguagePair(settings, [''], {
+          sourceLang: payload?.sourceLang,
+          targetLang: payload?.targetLang,
+        });
+        const outcome = await runMangaTranslation({
+          dataUrl: image,
+          sourceLang: pair.sourceLang,
+          targetLang: pair.resolvedTarget,
+          complete: (opts) => translateMangaImage(settings, { ...opts, signal: controller.signal }),
+        });
+        if (outcome.action !== 'ok') {
+          const err = new Error(outcome.message || '漫画翻译失败');
+          err.code = outcome.code || 'ERROR';
+          throw err;
+        }
+        post({
+          id,
+          type: EVT.RESULT,
+          data: {
+            regions: outcome.regions,
+            sourceLang: outcome.sourceLang,
+            targetLang: outcome.targetLang,
+          },
+        });
+        if (outcome.regions.length > 0 && outcome.requestCount > 0) {
+          const originals = outcome.regions.map((region) => region.text);
+          const translations = outcome.regions.map((region) => region.translation);
+          await recordHistory({
+            kind: 'manga',
+            ts: startedAt,
+            durationMs: Date.now() - startedAt,
+            model: settings.model,
+            sourceLang: outcome.sourceLang,
+            targetLang: outcome.targetLang,
+            itemCount: outcome.regions.length,
+            inputChars: originals.reduce((sum, text) => sum + text.length, 0),
+            outputChars: translations.reduce((sum, text) => sum + text.length, 0),
+            tokens: outcome.usage,
+            url: meta.url || '',
+            title: meta.title || '',
+            sourcePreview: originals.join(' '),
             resultPreview: translations.join(' '),
           });
         }

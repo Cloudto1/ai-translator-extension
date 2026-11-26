@@ -119,6 +119,39 @@ export function buildBatchTranslateMessages(texts, targetLang, { sourceLang = 'a
   ];
 }
 
+/**
+ * 漫画页看图。dataUrl 由调用方填入，detail 为空时不传该字段。
+ */
+export function buildMangaMessages({ dataUrl, targetLang, sourceLang = 'auto', strict = false, detail = 'high' } = {}) {
+  const target = langName(targetLang);
+  const image = { url: String(dataUrl || '') };
+  if (detail) image.detail = detail;
+  const rules = [
+    `You read one manga page image and translate its dialogue and narration into ${target}.`,
+    languageHint(sourceLang, targetLang),
+    'Return ONLY a JSON array. Do not describe the artwork.',
+    'Each item is {"type":"dialogue"|"narration"|"sfx","text":"original","translation":"translated","x":0,"y":0,"w":0,"h":0}.',
+    'x, y, w and h are fractions of the image width and height, origin at the top-left.',
+    'Bound the glyphs only. Do not include the empty interior or the outline of a speech balloon.',
+    'Vertical writing is a narrow column: w is about the width of those character columns, h is their height.',
+    'dialogue is a speech bubble. narration is a rectangular caption box. sfx is a sound effect or stylized effect lettering.',
+    'Translate dialogue and narration. For sfx, put the original text in translation and keep type as sfx.',
+    'Skip UI chrome, page numbers and watermarks.',
+    'If the page has no dialogue or narration, return [].',
+  ];
+  if (strict) rules.push('Your previous reply was not a JSON array. Reply with ONLY the JSON array.');
+  return [
+    { role: 'system', content: rules.join('\n') },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: strict ? 'Reply with ONLY the JSON array.' : 'Translate this manga page.' },
+        { type: 'image_url', image_url: image },
+      ],
+    },
+  ];
+}
+
 /** 网页总结 */
 export function buildSummaryMessages({ title, url, text, targetLang, length = 'medium' }) {
   const target = langName(targetLang);

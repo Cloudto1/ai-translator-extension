@@ -14,6 +14,7 @@ export const KIND_LABELS = Object.freeze({
   page: '整页翻译',
   selection: '划词翻译',
   summary: '网页总结',
+  manga: '漫画翻译',
 });
 
 export function kindLabel(kind) {
@@ -32,7 +33,7 @@ export function makeEntry(input = {}) {
   return {
     id: input.id || `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
     ts: input.ts || Date.now(),
-    kind: input.kind === 'page' || input.kind === 'summary' ? input.kind : 'selection',
+    kind: input.kind === 'page' || input.kind === 'summary' || input.kind === 'manga' ? input.kind : 'selection',
     model: String(input.model || ''),
     sourceLang: input.sourceLang || 'auto',
     targetLang: input.targetLang || 'auto',

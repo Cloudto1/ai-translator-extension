@@ -83,17 +83,54 @@ ${Array.from(
 </div>
 </body></html>`;
 
+const MANGA_PAGE = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>manga fixture</title>
+<style>body{margin:0;background:#666}img{display:block;width:480px;height:720px;margin:20px auto;background:#fff}</style>
+</head><body>
+<img id="page" width="480" height="720" alt="">
+<script>
+function draw(label){
+  const c=document.createElement('canvas');
+  c.width=480; c.height=720;
+  const g=c.getContext('2d');
+  g.fillStyle='#f4f1ea';
+  g.fillRect(0,0,480,720);
+  g.fillStyle='#fff';
+  g.strokeStyle='#222';
+  g.lineWidth=4;
+  g.beginPath();
+  g.roundRect(48,70,220,130,18);
+  g.fill(); g.stroke();
+  g.fillStyle='#111';
+  g.font='28px sans-serif';
+  g.fillText(label,72,145);
+  return c.toDataURL('image/png');
+}
+const img=document.getElementById('page');
+img.src=draw('P1');
+window.__setMangaPage=function(n){ img.src=draw('P'+n); };
+</script>
+</body></html>`;
+
 /**
  * 本地 mock 的 OpenAI 兼容端点：按批量提示词里的 [编号] 逐条回中文译文。
  * 让「整页翻译」这类需要成百上千次调用的用例可以零成本、确定性地跑。
  */
 let mockDelayMs = 0;
+let mangaMode = 'ok';
+let mangaCalls = 0;
 
 async function handleMockApi(req, res) {
   if (req.url?.startsWith('/mock/delay')) {
     mockDelayMs = Number(new URL(req.url, 'http://localhost').searchParams.get('ms')) || 0;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ ok: true, mockDelayMs }));
+    return;
+  }
+  if (req.url?.startsWith('/mock/manga-result')) {
+    const mode = new URL(req.url, 'http://localhost').searchParams.get('mode');
+    if (mode) mangaMode = mode;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: true, mangaMode, mangaCalls }));
     return;
   }
 
@@ -105,7 +142,57 @@ async function handleMockApi(req, res) {
   } catch {
     body = {};
   }
-  const userText = (body.messages || []).find((m) => m.role === 'user')?.content || '';
+  const userContent = (body.messages || []).find((m) => m.role === 'user')?.content;
+  const mangaParts = Array.isArray(userContent) ? userContent : null;
+  if (mangaParts?.some((part) => part?.type === 'image_url')) {
+    mangaCalls += 1;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (mangaMode === 'refuse') {
+      res.end(
+        JSON.stringify({
+          model: body.model || 'mock-model',
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: '',
+                refusal: 'The following images were blocked by content moderation: messages.0.content.1',
+              },
+              finish_reason: 'content_filter',
+            },
+          ],
+          usage: { prompt_tokens: 20, completion_tokens: 0, total_tokens: 20 },
+        }),
+      );
+      return;
+    }
+    if (mangaMode === 'unsupported') {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: { message: 'image_url is not supported by this model' } }));
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        model: body.model || 'mock-model',
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: JSON.stringify([
+                { type: 'dialogue', text: 'こんにちは', translation: '你好', x: 0.1, y: 0.1, w: 0.4, h: 0.18 },
+                { type: 'sfx', text: 'ドン', translation: '咚', x: 0.62, y: 0.62, w: 0.2, h: 0.16 },
+              ]),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 80, completion_tokens: 40, total_tokens: 120 },
+      }),
+    );
+    return;
+  }
+
+  const userText = userContent || '';
 
   const items = [];
   for (const line of String(userText).split('\n')) {
@@ -328,6 +415,7 @@ async function main() {
     if (req.url?.startsWith('/zh')) res.end(ZH_PAGE);
     else if (req.url?.startsWith('/en-repeat')) res.end(EN_REPEAT_PAGE);
     else if (req.url?.startsWith('/long')) res.end(LONG_PAGE);
+    else if (req.url?.startsWith('/manga')) res.end(MANGA_PAGE);
     else res.end(EN_PAGE);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -409,7 +497,7 @@ async function main() {
     const options = await page.locator('#targetLang option').count();
     assert(options >= 8, `语言选项数量异常：${options}`);
     const actions = await page.locator('.action').count();
-    assert(actions === 3, `快捷操作按钮数量异常：${actions}`);
+    assert(actions === 4, `快捷操作按钮数量异常：${actions}`);
   });
 
   await step('popup 保存 API 配置', async () => {
@@ -1568,6 +1656,119 @@ async function main() {
     await opened.waitForSelector('.nav-item[data-view="dashboard"]');
     await opened.close().catch(() => {});
     await popup.close().catch(() => {});
+  });
+
+  log('\n【9】漫画翻译');
+  await useMockModel();
+  async function mangaCallCount() {
+    const res = await fetch(`${baseUrl}/mock/manga-result`);
+    return (await res.json()).mangaCalls;
+  }
+  async function mangaBoxTexts() {
+    return page.locator('.ait-manga-box').allTextContents();
+  }
+
+  await step('漫画翻译盖上对白译文，不盖拟声词', async () => {
+    await fetch(`${baseUrl}/mock/manga-result?mode=ok`);
+    await page.goto(`${baseUrl}/manga`);
+    await waitFor(async () => page.locator('#page').isVisible(), { label: '漫画页加载' });
+    const popup = await ctx.newPage();
+    await popup.goto(`chrome-extension://${extensionId}/src/popup/popup.html`);
+    await popup.waitForSelector('.action[data-action="translate-manga"]');
+    await sw.evaluate(async (prefix) => {
+      const tabs = await chrome.tabs.query({});
+      const target = tabs.find((t) => (t.url || '').startsWith(prefix));
+      if (target) await chrome.tabs.update(target.id, { active: true });
+    }, `${baseUrl}/manga`);
+    await popup.click('.action[data-action="translate-manga"]');
+    await waitFor(
+      async () => {
+        const texts = await mangaBoxTexts();
+        return texts.includes('你好') ? texts : null;
+      },
+      { label: '漫画译文', timeout: 20000 },
+    );
+    const texts = await mangaBoxTexts();
+    assert(texts.includes('你好'), `应出现对白译文，实际 ${texts.join('|')}`);
+    assert(!texts.includes('咚'), `拟声词不应被盖上，实际 ${texts.join('|')}`);
+    assert((await mangaCallCount()) === 1, '第一页应只请求一次');
+    await page.evaluate(() => {
+      const node = document.querySelector('.ait-host')?.shadowRoot?.querySelector('.ait-manga-box');
+      if (node) node.dataset.mark = 'stay';
+    });
+    await page.waitForTimeout(1600);
+    const mark = await page.evaluate(
+      () => document.querySelector('.ait-host')?.shadowRoot?.querySelector('.ait-manga-box')?.dataset.mark || '',
+    );
+    assert(mark === 'stay', '同一页的译文被反复拆掉，会一闪一闪');
+    assert((await mangaCallCount()) === 1, '静止页面不应再次请求');
+    await popup.close().catch(() => {});
+  });
+
+  await step('再点一次漫画翻译会去掉译文，再次打开命中缓存', async () => {
+    async function clickManga() {
+      const popup = await ctx.newPage();
+      await popup.goto(`chrome-extension://${extensionId}/src/popup/popup.html`);
+      await popup.waitForSelector('.action[data-action="translate-manga"]');
+      await sw.evaluate(async (prefix) => {
+        const tabs = await chrome.tabs.query({});
+        const target = tabs.find((t) => (t.url || '').startsWith(prefix));
+        if (target) await chrome.tabs.update(target.id, { active: true });
+      }, `${baseUrl}/manga`);
+      await popup.click('.action[data-action="translate-manga"]');
+      await popup.close().catch(() => {});
+    }
+    await clickManga();
+    await waitFor(async () => (await page.locator('.ait-manga-box').count()) === 0, {
+      label: '译文被去掉',
+      timeout: 10000,
+    });
+    await clickManga();
+    await waitFor(
+      async () => (await mangaBoxTexts()).includes('你好'),
+      { label: '缓存译文恢复', timeout: 10000 },
+    );
+    assert((await mangaCallCount()) === 1, '缓存命中不应再次请求');
+  });
+
+  await step('换页自动翻译，翻回去不重复请求', async () => {
+    await page.evaluate(() => window.__setMangaPage(2));
+    await waitFor(async () => (await mangaCallCount()) === 2, { label: '第二页请求', timeout: 15000 });
+    await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '第二页译文', timeout: 10000 });
+    await page.evaluate(() => window.__setMangaPage(1));
+    await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '回到第一页', timeout: 10000 });
+    await new Promise((r) => setTimeout(r, 1200));
+    assert((await mangaCallCount()) === 2, '回到已翻译的页不应再次请求');
+  });
+
+  await step('审核拒绝时跳过这一页并保持跟随', async () => {
+    await fetch(`${baseUrl}/mock/manga-result?mode=refuse`);
+    await page.evaluate(() => window.__setMangaPage(3));
+    await waitFor(
+      async () => {
+        const texts = await page.locator('.ait-toast').allTextContents();
+        return texts.some((text) => text.includes('拒绝')) ? texts : null;
+      },
+      { label: '拒绝提示', timeout: 15000 },
+    );
+    assert(!(await mangaBoxTexts()).includes('你好'), '被拒绝的页不应留下上一页译文');
+    const status = await sendToTab(`${baseUrl}/manga`, 'GET_PAGE_STATUS');
+    assert(status.res?.manga === true, '拒绝后跟随应仍然开着');
+  });
+
+  await step('模型不支持看图时关闭跟随', async () => {
+    await fetch(`${baseUrl}/mock/manga-result?mode=unsupported`);
+    await page.evaluate(() => window.__setMangaPage(4));
+    await waitFor(
+      async () => {
+        const status = await sendToTab(`${baseUrl}/manga`, 'GET_PAGE_STATUS');
+        return status.res?.manga === false ? status : null;
+      },
+      { label: '跟随关闭', timeout: 15000 },
+    );
+    const texts = await page.locator('.ait-toast').allTextContents();
+    assert(texts.some((text) => text.includes('不支持看图')), `应提示换模型，实际 ${texts.join('|')}`);
+    await fetch(`${baseUrl}/mock/manga-result?mode=ok`);
   });
 
   const failed = results.filter((r) => !r.ok);

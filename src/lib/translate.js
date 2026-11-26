@@ -7,6 +7,7 @@ import { chatCompletion, ApiError, mergeUsage, normalizeUsage } from './api.js';
 import {
   buildTranslateMessages,
   buildBatchTranslateMessages,
+  buildMangaMessages,
   resolveLanguagePair,
   detectLanguage,
 } from './prompts.js';
@@ -341,4 +342,20 @@ export async function translateTexts(settings, texts, opts = {}) {
     usage,
     requestCount,
   };
+}
+
+/** 把一页漫画图发给视觉模型。重试策略由 runMangaTranslation 决定。 */
+export async function translateMangaImage(settings, { dataUrl, sourceLang, targetLang, strict, detail, maxTokens, signal }) {
+  const messages = buildMangaMessages({ dataUrl, targetLang, sourceLang, strict, detail });
+  return chatCompletion({
+    apiKey: settings.apiKey,
+    baseUrl: settings.baseUrl,
+    model: settings.model,
+    messages,
+    temperature: 0.2,
+    maxTokens,
+    stream: false,
+    disableThinking: settings.disableThinking !== false,
+    signal,
+  });
 }

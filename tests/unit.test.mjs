@@ -383,6 +383,8 @@ test('数字与时间格式化', () => {
   assert.equal(formatRelativeTime(Date.now() - 30000), '刚刚');
   assert.equal(formatTime(new Date('2026-10-11T08:05:00').getTime()), '2026-10-11 08:05');
   assert.equal(kindLabel('summary'), '网页总结');
+  assert.equal(kindLabel('manga'), '漫画翻译');
+  assert.equal(makeEntry({ kind: 'manga', sourcePreview: 'こんにちは', resultPreview: '你好' }).kind, 'manga');
 });
 
 test('normalizeSettings 处理源语言与历史上限', () => {
@@ -416,6 +418,7 @@ test('normalizeSettings 处理整页翻译上限与「不设上限」开关', ()
   assert.equal(normalizeSettings({ pageTranslateUnlimited: 'on' }).pageTranslateUnlimited, true);
   assert.equal(normalizeSettings({ pageTranslateUnlimited: false }).pageTranslateUnlimited, false);
   assert.equal(normalizeSettings({}).shortcutPage, 'Alt+Y');
+  assert.equal(normalizeSettings({}).shortcutManga, 'Alt+Shift+M');
   assert.equal(canonicalShortcut('alt+y'), 'Alt+Y');
   assert.equal(canonicalShortcut('ctrl+shift+s'), 'Ctrl+Shift+S');
   assert.equal(canonicalShortcut('shift+y'), null);

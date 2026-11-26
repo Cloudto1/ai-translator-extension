@@ -45,6 +45,10 @@
       <symbol id="i-chevron-right" viewBox="0 0 24 24">
         <path d="M9.5 6l6 6-6 6" />
       </symbol>
+      <symbol id="i-bubble" viewBox="0 0 24 24">
+        <path d="M8 17h8.2A2.8 2.8 0 0 0 19 14.2V8.3A2.8 2.8 0 0 0 16.2 5.5H7.8A2.8 2.8 0 0 0 5 8.3v5.9A2.8 2.8 0 0 0 7.8 17H8" />
+        <path d="M8 17l-2.2 2.6" />
+      </symbol>
     </svg>
 
     <div class="app">
@@ -105,6 +109,14 @@
             <span class="keys" id="keysPage"><kbd>Alt</kbd><kbd>Y</kbd></span>
           </button>
           <div class="action-list">
+            <button class="action" data-action="translate-manga" type="button">
+              <span class="action-icon" aria-hidden="true"><svg class="icon"><use href="#i-bubble" /></svg></span>
+              <span class="action-text">
+                <strong id="mangaActionTitle">漫画翻译</strong>
+                <small id="mangaActionHint">把对白和旁白盖成译文</small>
+              </span>
+              <span class="keys" id="keysManga"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>M</kbd></span>
+            </button>
             <button class="action" data-action="summarize-page" type="button">
               <span class="action-icon" aria-hidden="true"><svg class="icon"><use href="#i-lines" /></svg></span>
               <span class="action-text">

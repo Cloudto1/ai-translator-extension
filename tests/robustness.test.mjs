@@ -181,8 +181,8 @@ test('后台鉴权：敏感操作必须是特权消息，内容脚本自己用�
   ]) {
     assert.equal(isPrivilegedMessage(type), true, type);
   }
-  // 内容脚本需要的：读设置（脱敏后）、上报状态、打开设置页
-  for (const type of [MSG.GET_SETTINGS, MSG.STATE_CHANGED, MSG.OPEN_OPTIONS, 'PING', undefined]) {
+  // 内容脚本需要的：读设置（脱敏后）、上报状态、打开设置页、截自己所在的标签页
+  for (const type of [MSG.GET_SETTINGS, MSG.STATE_CHANGED, MSG.OPEN_OPTIONS, MSG.CAPTURE_VIEWPORT, 'PING', undefined]) {
     assert.equal(isPrivilegedMessage(type), false, String(type));
   }
 });
@@ -191,6 +191,8 @@ test('后台鉴权：RUN_ON_TAB 只透传白名单命令', () => {
   assert.equal(isAllowedTabCommand(MSG.RUN_TRANSLATE_PAGE), true);
   assert.equal(isAllowedTabCommand(MSG.RUN_TRANSLATE_SELECTION), true);
   assert.equal(isAllowedTabCommand(MSG.CMD_SUMMARIZE_PAGE), true);
+  assert.equal(isAllowedTabCommand(MSG.RUN_MANGA_TRANSLATE), true);
+  assert.equal(isAllowedTabCommand(MSG.CMD_MANGA_TRANSLATE), true);
   assert.equal(isAllowedTabCommand('GET_SETTINGS'), false);
   assert.equal(isAllowedTabCommand('CACHE_CLEARED'), false);
   assert.equal(isAllowedTabCommand(undefined), false);

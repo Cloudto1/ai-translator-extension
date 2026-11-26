@@ -34,6 +34,9 @@
 
   --radius-sm: 8px;
   --radius-md: 12px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion: 180ms;
 }
 
 * {
@@ -62,6 +65,7 @@ html,
 body {
   margin: 0;
   padding: 0;
+  background: var(--bg);
 }
 
 body {
@@ -118,6 +122,7 @@ body {
   background: var(--surface);
   color: var(--faint);
   font-size: 11px;
+  transition: background-color var(--motion) var(--ease-out), color var(--motion) var(--ease-out);
   line-height: 1.3;
 }
 
@@ -133,6 +138,7 @@ body {
   border-radius: 50%;
   background: var(--faint);
   flex: none;
+  transition: background-color var(--motion) var(--ease-out);
 }
 
 .status.is-ok {
@@ -181,10 +187,15 @@ body {
   border-radius: 8px;
   cursor: pointer;
   text-align: center;
+  transition: background-color var(--motion) var(--ease-out), color var(--motion) var(--ease-out), transform 140ms var(--ease-out);
 }
 
 .tab:hover {
   color: var(--text);
+}
+
+.tab:active {
+  transform: scale(0.98);
 }
 
 .tab.is-active {
@@ -205,6 +216,16 @@ body {
 
 .panel.is-active {
   display: flex;
+  animation: panel-in 220ms var(--ease-out);
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .page-status {
@@ -220,6 +241,7 @@ body {
   color: var(--text);
   font-size: var(--font-label);
   font-weight: 650;
+  transition: background-color var(--motion) var(--ease-out), border-color var(--motion) var(--ease-out), color var(--motion) var(--ease-out);
 }
 
 .page-status .dot {
@@ -228,6 +250,7 @@ body {
   border-radius: 50%;
   background: var(--faint);
   flex: none;
+  transition: background-color var(--motion) var(--ease-out);
 }
 
 .page-status.is-off .dot {
@@ -276,6 +299,7 @@ body {
   cursor: pointer;
   font: inherit;
   color: inherit;
+  transition: background-color var(--motion) var(--ease-out), transform 140ms var(--ease-out);
 }
 
 .action--primary {
@@ -288,6 +312,10 @@ body {
 
 .action--primary:hover {
   background: var(--primary-hover);
+}
+
+.action--primary:active {
+  transform: scale(0.985);
 }
 
 .action-list {
@@ -305,8 +333,8 @@ body {
   background: var(--seg);
 }
 
-.action:active {
-  filter: brightness(0.96);
+.action-list .action:active {
+  background: var(--border);
 }
 
 .action:focus-visible,
@@ -425,6 +453,7 @@ select {
   color: var(--text);
   font: inherit;
   outline: none;
+  transition: border-color var(--motion) var(--ease-out), box-shadow var(--motion) var(--ease-out);
 }
 
 input:focus,
@@ -452,6 +481,17 @@ button.ghost {
   min-height: 36px;
   padding: 7px 12px;
   border: 1px solid transparent;
+  transition: background-color var(--motion) var(--ease-out), border-color var(--motion) var(--ease-out), color var(--motion) var(--ease-out), transform 140ms var(--ease-out);
+}
+
+button.primary:active,
+button.ghost:active {
+  transform: scale(0.97);
+}
+
+button.primary:disabled,
+button.primary:disabled:active {
+  transform: none;
 }
 
 button.primary {
@@ -549,6 +589,7 @@ button.ghost:hover {
   position: relative;
   flex: none;
   margin-left: auto;
+  transition: background-color 200ms var(--ease-out);
 }
 
 .switch .track::after {
@@ -560,6 +601,7 @@ button.ghost:hover {
   height: 18px;
   border-radius: 50%;
   background: #fff;
+  transition: transform 220ms var(--ease-out);
 }
 
 .switch input:checked + .track,
@@ -638,6 +680,14 @@ button.ghost:hover {
   border-radius: var(--radius-sm);
 }
 
+#swapLang {
+  transition: background-color var(--motion) var(--ease-out), border-color var(--motion) var(--ease-out), color var(--motion) var(--ease-out), transform 240ms var(--ease-out);
+}
+
+#swapLang:active {
+  transform: rotate(180deg) scale(0.96);
+}
+
 .foot {
   padding: 2px 16px 8px;
 }
@@ -656,6 +706,11 @@ button.ghost:hover {
   border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--text);
+  transition: background-color var(--motion) var(--ease-out), border-color var(--motion) var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.opt-link:active {
+  transform: scale(0.985);
 }
 
 .opt-link:hover {
@@ -696,16 +751,9 @@ button.ghost:hover {
   width: 16px;
   height: 16px;
   color: var(--primary-fg);
+  transition: transform var(--motion) var(--ease-out);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .action,
-  button.primary,
-  button.ghost,
-  .opt-link,
-  .switch .track,
-  .switch .track::after,
-  .tab {
-    transition: none;
-  }
+.opt-link:hover .opt-link-arrow {
+  transform: translateX(3px);
 }

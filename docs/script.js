@@ -45,8 +45,8 @@
     });
   }
 
-  /* 阅读器演示：原文 / 双语对照 / 仅译文 */
-  each(document.querySelectorAll('[data-demo="page"]'), function (demo) {
+  /* 阅读器演示：原文 / 双语对照 / 仅译文；漫画演示：原文 / 译文 */
+  each(document.querySelectorAll('[data-demo="page"], [data-demo="manga"]'), function (demo) {
     var buttons = demo.querySelectorAll('[data-mode]');
     each(buttons, function (btn) {
       btn.addEventListener('click', function () {

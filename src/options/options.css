@@ -145,7 +145,11 @@ body {
   font: inherit;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-item:active {
+  transform: scale(0.985);
 }
 
 .nav-item:hover {
@@ -248,6 +252,16 @@ body {
 
 .view.is-active {
   display: flex;
+  animation: view-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .view-head {
@@ -368,8 +382,17 @@ select.input:focus {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  transition: border-color 0.14s ease, color 0.14s ease, filter 0.14s ease;
+  transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
   white-space: nowrap;
+}
+
+.btn:active {
+  transform: scale(0.97);
+}
+
+.btn:disabled,
+.btn:disabled:active {
+  transform: none;
 }
 
 .btn:hover {
@@ -428,7 +451,7 @@ select.input:focus {
   background: rgba(148, 163, 184, 0.35);
   position: relative;
   flex: none;
-  transition: background 0.16s ease;
+  transition: background 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .switch .track::after {
@@ -441,7 +464,7 @@ select.input:focus {
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  transition: transform 0.16s ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .switch input:checked + .track {
@@ -861,6 +884,21 @@ kbd {
 
 .toast.is-err {
   background: #b91c1c;
+}
+
+.toast {
+  animation: toast-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%);
+  }
 }
 
 @media (max-width: 860px) {

@@ -208,8 +208,8 @@ kbd {
 .h2 { font-size: clamp(28px, 3.6vw, 38px); line-height: 1.25; font-weight: 800; letter-spacing: -.005em; }
 .sec-head__lead, .lead { margin-top: 14px; font-size: 17px; color: var(--muted); }
 
-/* 三种用法 */
-.uses { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+/* 四种用法 */
+.uses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .use {
   display: flex; flex-direction: column;
   padding: 22px; background: var(--surface);
@@ -232,6 +232,47 @@ kbd {
   box-shadow: 0 8px 20px -6px rgba(0, 0, 0, .6); border: 1px solid var(--line);
 }
 .use__art--sum { border-left: 3px solid var(--accent); }
+.use__art--manga { display: grid; place-items: center; }
+.mini-bubble {
+  margin: 0; max-height: 116px; padding: 8px 10px;
+  writing-mode: vertical-rl; text-orientation: upright;
+  background: #f4f1ea; color: #1a1a1a; border-radius: 16px;
+  font-weight: 700; font-size: 14px; letter-spacing: .06em; line-height: 1.15;
+}
+
+.manga-demo {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  overflow: hidden;
+}
+.manga-demo .reader__tools { border-bottom: 1px solid var(--line); }
+.manga-demo__stage {
+  display: grid; place-items: center; min-height: 280px; padding: 28px;
+  background:
+    radial-gradient(circle at 50% 40%, rgba(107, 122, 255, .18), transparent 55%),
+    var(--bg);
+}
+.manga-demo__stage > * { grid-area: 1 / 1; }
+.manga-bubble {
+  margin: 0; width: 148px; min-height: 210px; padding: 16px 12px;
+  writing-mode: vertical-rl; text-orientation: upright;
+  background: #f7f4ee; color: #1a1a1a; border-radius: 28px 28px 28px 8px;
+  font-weight: 700; font-size: 18px; letter-spacing: .08em; line-height: 1.2;
+}
+.manga-demo[data-view="after"] .manga-bubble--before,
+.manga-demo[data-view="before"] .manga-bubble--after { visibility: hidden; }
+
+.versus { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.versus article {
+  padding: 8px 22px 18px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+.versus h3 { margin: 18px 0 8px; font-size: 18px; }
+.versus li {
+  padding: 12px 0; border-top: 1px solid var(--line);
+  color: var(--muted); font-size: 15px;
+}
+.versus__ours { background: rgba(72, 86, 224, .12); border-color: rgba(107, 122, 255, .45); }
+.versus__ours li { color: var(--text); }
 .mini-lead { font-weight: 600; margin-bottom: 8px; }
 .mini-list { display: grid; gap: 4px; color: var(--muted); }
 .mini-list li::before { content: "· "; color: var(--text); font-weight: 700; }
@@ -343,7 +384,7 @@ kbd {
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 1000px) {
-  .hero__inner, .split, .faq { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+  .hero__inner, .split, .faq, .versus { grid-template-columns: minmax(0, 1fr); gap: 40px; }
   .hero { padding: 48px 0 24px; }
   .uses { grid-template-columns: minmax(0, 1fr); }
   .use { display: grid; grid-template-columns: 240px minmax(0, 1fr); column-gap: 24px; align-items: start; }

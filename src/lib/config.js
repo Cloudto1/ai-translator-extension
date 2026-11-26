@@ -12,7 +12,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   model: 'deepseek-flash',
   // 语言配置
   sourceLang: 'auto', // auto 表示由模型自动识别
-  targetLang: 'auto', // auto 表示中 ⇄ 英 互译
+  targetLang: 'zh', // 默认译成简体中文；auto 仍表示中 ⇄ 英 互译
   // 行为配置
   disableThinking: true, // 关闭推理模型的思考过程，显著提升翻译速度
   autoTranslateSelection: false, // 划词后自动翻译（无需点击按钮）
@@ -28,9 +28,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   shortcutPage: 'Alt+Y',
   shortcutSummarize: 'Alt+Shift+S',
   shortcutSelection: 'Alt+Shift+E',
+  shortcutManga: 'Alt+Shift+M',
 });
 
-const SHORTCUT_FIELDS = ['shortcutPage', 'shortcutSummarize', 'shortcutSelection'];
+const SHORTCUT_FIELDS = ['shortcutPage', 'shortcutSummarize', 'shortcutSelection', 'shortcutManga'];
 
 /**
  * 把快捷键收成稳定写法：Ctrl、Alt、Shift、Command 在前，主键在最后。
@@ -138,8 +139,8 @@ export function normalizeSettings(raw) {
   s.apiKey = String(s.apiKey || '').trim();
   s.baseUrl = String(s.baseUrl || '').trim() || DEFAULT_SETTINGS.baseUrl;
   s.model = String(s.model || '').trim() || DEFAULT_SETTINGS.model;
-  if (!LANGUAGE_NAMES[s.targetLang]) s.targetLang = DEFAULT_SETTINGS.targetLang;
-  if (!LANGUAGE_NAMES[s.sourceLang]) s.sourceLang = DEFAULT_SETTINGS.sourceLang;
+  if (s.targetLang !== 'auto' && !LANGUAGE_NAMES[s.targetLang]) s.targetLang = DEFAULT_SETTINGS.targetLang;
+  if (s.sourceLang !== 'auto' && !LANGUAGE_NAMES[s.sourceLang]) s.sourceLang = DEFAULT_SETTINGS.sourceLang;
   if (s.pageMode !== 'bilingual') s.pageMode = 'replace';
   if (!['short', 'medium', 'detailed'].includes(s.summaryLength)) s.summaryLength = 'medium';
   const limit = Number(s.historyLimit);

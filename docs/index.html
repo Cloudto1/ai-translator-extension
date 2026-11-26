@@ -6,11 +6,11 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0E1016">
 <title>AI 翻译助手 · 任何外文网页，一键读懂</title>
-<meta name="description" content="一款基于大模型的浏览器翻译扩展：整页双语对照、划词翻译、网页总结。兼容任意 OpenAI 协议服务，API Key 由你掌控，插件不收集任何数据。">
+<meta name="description" content="开源的浏览器翻译扩展：整页双语对照、划词翻译、网页总结、漫画气泡翻译。用你自己的模型，API Key 只留在本机。">
 <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
 <link rel="icon" type="image/png" sizes="48x48" href="icons/icon48.png">
 <link rel="apple-touch-icon" href="icons/icon128.png">
-<link rel="stylesheet" href="styles.css?v=20261118b">
+<link rel="stylesheet" href="styles.css?v=20261127a">
 </head>
 <body>
 <a class="skip-link" href="#main">跳到主要内容</a>
@@ -65,8 +65,9 @@
     <rect x="9" y="9" width="11" height="11" rx="2.5" />
     <path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" />
   </symbol>
-  <symbol id="i-code" viewBox="0 0 24 24">
-    <path d="m8 7-5 5 5 5" /><path d="m16 7 5 5-5 5" />
+  <symbol id="i-bubble" viewBox="0 0 24 24">
+    <path d="M8 17h8.2A2.8 2.8 0 0 0 19 14.2V8.3A2.8 2.8 0 0 0 16.2 5.5H7.8A2.8 2.8 0 0 0 5 8.3v5.9A2.8 2.8 0 0 0 7.8 17H8" />
+    <path d="M8 17l-2.2 2.6" />
   </symbol>
 </svg>
 
@@ -78,7 +79,8 @@
     </a>
     <nav class="nav" id="nav" aria-label="主导航" data-nav>
       <a href="#features">功能</a>
-      <a href="#model">模型与隐私</a>
+      <a href="#manga">漫画</a>
+      <a href="#why">为什么用它</a>
       <a href="#install">安装</a>
       <a href="#faq">常见问题</a>
       <a class="nav__gh" href="https://github.com/Cloudto1/ai-translator-extension" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -97,7 +99,7 @@
       <div class="hero__copy">
         <p class="eyebrow">Edge · Chrome 浏览器扩展</p>
         <h1 class="hero__title">任何外文网页，<br>一键读懂</h1>
-        <p class="hero__lead">按一下快捷键，整页文章在原文下方逐段出现译文。划词即译、长文一键总结，用的是你自己选的大模型。</p>
+        <p class="hero__lead">整页双语对照、划词即译、长文总结，漫画对白写回气泡里。模型是你自己的，没有会员，也不用注册。</p>
         <div class="hero__cta">
           <a class="btn btn--primary" href="https://github.com/Cloudto1/ai-translator-extension/archive/refs/heads/main.zip">
             <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>下载扩展 ZIP
@@ -107,7 +109,7 @@
         <ul class="hero__meta">
           <li>开源免费</li>
           <li>无需注册</li>
-          <li>不收集数据</li>
+          <li>用你的模型</li>
         </ul>
       </div>
 
@@ -164,8 +166,8 @@
   <section class="section" id="features" aria-labelledby="features-title">
     <div class="wrap">
       <header class="sec-head">
-        <p class="eyebrow">三种用法</p>
-        <h2 class="h2" id="features-title">整篇读、随手查、先看重点</h2>
+        <p class="eyebrow">四种用法</p>
+        <h2 class="h2" id="features-title">整篇读、随手查、先看重点、漫画也能看</h2>
       </header>
 
       <div class="uses">
@@ -203,6 +205,15 @@
           <p class="use__d">把长文浓缩成一句话和几条要点，在侧边栏流式显示，几秒判断值不值得细读。</p>
           <p class="keys"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>S</kbd></p>
         </article>
+
+        <article class="use">
+          <div class="use__art use__art--manga" aria-hidden="true">
+            <p class="mini-bubble" lang="zh-CN">这个世界里我不会放弃</p>
+          </div>
+          <h3 class="use__t">漫画翻译</h3>
+          <p class="use__d">把对白和旁白换成译文，竖排只盖住原来的字。拟声词留着。翻页自动跟着翻，再点一次恢复原图。</p>
+          <p class="keys"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>M</kbd></p>
+        </article>
       </div>
 
       <ul class="details" aria-label="更多细节">
@@ -216,6 +227,66 @@
     </div>
   </section>
 
+  <section class="section section--alt" id="manga" aria-labelledby="manga-title">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow">漫画</p>
+        <h2 class="h2" id="manga-title">字写回气泡里，格子还是原来的格子</h2>
+        <p class="lead">打开漫画页，点一次。对白和旁白换成你的目标语言，竖排贴着原来的字列，不另铺一块挡住画面。拟声词和效果字保持原样。翻到下一页会自动翻译，再点一次回到原图。</p>
+        <ul class="checks">
+          <li><svg class="icon" aria-hidden="true"><use href="#i-bubble" /></svg>气泡的形状留着，译文只占原来那几列字</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>翻页不用再点，已经看过的页不重复请求</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-shield" /></svg>画面只在你点翻译时发给你配置的模型，插件不保存这张图</li>
+        </ul>
+      </div>
+      <figure class="manga-demo" data-demo="manga" data-view="after">
+        <div class="reader__tools">
+          <div class="seg" role="group" aria-label="切换漫画原文和译文">
+            <button type="button" data-mode="before" aria-pressed="false">原文</button>
+            <button type="button" data-mode="after" aria-pressed="true">译文</button>
+          </div>
+        </div>
+        <div class="manga-demo__stage">
+          <p class="manga-bubble manga-bubble--before" lang="ja">この世界で諦めない</p>
+          <p class="manga-bubble manga-bubble--after" lang="zh-CN">这个世界里我不会放弃</p>
+        </div>
+        <figcaption class="sr-only">示意：同一个气泡在原文和译文之间切换，气泡形状不变。</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section" id="why" aria-labelledby="why-title">
+    <div class="wrap">
+      <header class="sec-head">
+        <p class="eyebrow">为什么用它</p>
+        <h2 class="h2" id="why-title">阅读时真正碍事的几件事</h2>
+        <p class="sec-head__lead">别人用会员和自家服务器解决。我们把模型和数据留在你这边。</p>
+      </header>
+      <div class="versus">
+        <article>
+          <h3>读外文时常见的麻烦</h3>
+          <ul>
+            <li>译文盖住漫画，格子和速度线一起被挡住</li>
+            <li>翻一页就要再等一次，阅读被打断</li>
+            <li>想换模型，却被锁在别人的套餐里</li>
+            <li>拟声词被翻掉，画面上的效果没了</li>
+            <li>换一台电脑，设置和记录都找不回来</li>
+          </ul>
+        </article>
+        <article class="versus__ours">
+          <h3>这只扩展怎么做</h3>
+          <ul>
+            <li>译文竖排写回字列，气泡和周围的画面留着</li>
+            <li>漫画翻译打开后，翻页自动跟着翻</li>
+            <li>Key、地址、模型名都由你填，没有会员</li>
+            <li>拟声词默认不盖，效果字还在画面上</li>
+            <li>设置和记录只在这台浏览器里，可随时清空</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
   <section class="section section--alt" id="model" aria-labelledby="model-title">
     <div class="wrap split">
       <div>
@@ -223,7 +294,7 @@
         <h2 class="h2" id="model-title">你的 Key，你的模型，<br>你的数据</h2>
         <p class="lead">任何兼容 OpenAI <code>chat/completions</code> 的服务都能接入，包括自建网关。插件没有服务器，也没有账号体系。</p>
         <ul class="checks">
-          <li><svg class="icon" aria-hidden="true"><use href="#i-shield" /></svg>只在你主动翻译或总结时，才把文字发给你配置的服务</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-shield" /></svg>只在你主动翻译、总结或漫画翻译时，才把文字或当前漫画画面发给你配置的服务</li>
           <li><svg class="icon" aria-hidden="true"><use href="#i-shield" /></svg>API Key 只保存在本机浏览器，网页脚本读不到</li>
           <li><svg class="icon" aria-hidden="true"><use href="#i-shield" /></svg>翻译记录与用量统计只存在本地，随时可清空</li>
         </ul>
@@ -291,11 +362,19 @@
         </details>
         <details>
           <summary>我的网页内容会被上传吗？</summary>
-          <p>插件没有自己的服务器。只有你按下翻译或总结时，对应的文字才会直接发给你在设置里填写的那个服务商。</p>
+          <p>插件没有自己的服务器。只有你按下翻译、总结或漫画翻译时，对应的文字或当前漫画画面才会直接发给你在设置里填写的那个服务商。漫画画面不会写入翻译记录。</p>
         </details>
         <details>
           <summary>为什么不在应用商店上架？</summary>
           <p>目前以开源方式发布，通过「加载解压缩的扩展」安装，代码完全可见。更新时重新下载并在扩展页点「重新加载」即可。</p>
+        </details>
+        <details>
+          <summary>漫画翻译会把画面发出去吗？</summary>
+          <p>会把当前这一页已经画出来的画面发给你配置的模型，用来认出对白和旁白。插件不保存这张图，历史里只留文字。模型不看图，或这一页被服务商拒绝时，原图保持不动。</p>
+        </details>
+        <details>
+          <summary>拟声词也会被盖住吗？</summary>
+          <p>不会。效果字和拟声词留在画面上，只替换对白气泡和旁白框里的字。</p>
         </details>
         <details>
           <summary>翻译乱了页面怎么办？</summary>
@@ -311,7 +390,7 @@
   <div class="wrap footer__inner">
     <p class="footer__brand">
       <img src="icons/icon48.png" alt="" width="24" height="24" decoding="async">
-      <span>AI 翻译助手</span><span class="footer__ver">v1.3.1</span>
+      <span>AI 翻译助手</span><span class="footer__ver">v1.3.2</span>
     </p>
     <nav class="footer__links" aria-label="页脚链接">
       <a href="https://github.com/Cloudto1/ai-translator-extension" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
@@ -321,7 +400,7 @@
   </div>
 </footer>
 
-<script src="script.js?v=20261118b"></script>
+<script src="script.js?v=20261127a"></script>
 </body>
 </html>
 

@@ -285,7 +285,7 @@ function renderDashboard() {
     .join('');
 
   // 按功能
-  const kinds = ['page', 'selection', 'summary'];
+  const kinds = ['page', 'selection', 'summary', 'manga'];
   const kindMap = new Map(stats.byKind.map((item) => [item.kind, item]));
   els.kindDist.innerHTML = kinds
     .map((kind) => {
@@ -581,6 +581,7 @@ function bindEvents() {
       shortcutPage: DEFAULT_SETTINGS.shortcutPage,
       shortcutSummarize: DEFAULT_SETTINGS.shortcutSummarize,
       shortcutSelection: DEFAULT_SETTINGS.shortcutSelection,
+      shortcutManga: DEFAULT_SETTINGS.shortcutManga,
     });
     renderShortcutButtons();
     toast('已恢复默认快捷键，刷新正在看的网页后生效');
@@ -626,7 +627,7 @@ function bindEvents() {
   });
 }
 
-const SHORTCUT_FIELDS = ['shortcutPage', 'shortcutSummarize', 'shortcutSelection'];
+const SHORTCUT_FIELDS = ['shortcutPage', 'shortcutSummarize', 'shortcutSelection', 'shortcutManga'];
 let recordingShortcut = null;
 
 function renderShortcutButtons() {

@@ -190,6 +190,7 @@ async function refreshPageStatus() {
       return;
     }
     const res = await askPageStatus(tab.id);
+    setMangaButton(Boolean(res?.manga));
     if (res?.running) setPageStatus('busy', '正在翻译');
     else if (res?.translated) setPageStatus('on', '已翻译');
     else setPageStatus('off', '未翻译');
@@ -269,6 +270,7 @@ function bindEvents() {
       if (type === 'translate-page') runOnActiveTab(MSG.RUN_TRANSLATE_PAGE);
       else if (type === 'summarize-page') runOnActiveTab(MSG.RUN_SUMMARIZE_PAGE);
       else if (type === 'translate-selection') runOnActiveTab(MSG.RUN_TRANSLATE_SELECTION);
+      else if (type === 'translate-manga') runOnActiveTab(MSG.RUN_MANGA_TRANSLATE);
     });
   }
 
@@ -362,8 +364,17 @@ function renderPopupKeys(el, shortcut) {
 
 function renderShortcutKeys() {
   renderPopupKeys(document.getElementById('keysPage'), settings.shortcutPage);
+  renderPopupKeys(document.getElementById('keysManga'), settings.shortcutManga);
   renderPopupKeys(document.getElementById('keysSummarize'), settings.shortcutSummarize);
   renderPopupKeys(document.getElementById('keysSelection'), settings.shortcutSelection);
+}
+
+function setMangaButton(active) {
+  const title = document.getElementById('mangaActionTitle');
+  const hint = document.getElementById('mangaActionHint');
+  if (!title || !hint) return;
+  title.textContent = active ? '关闭漫画翻译' : '漫画翻译';
+  hint.textContent = active ? '去掉气泡译文' : '把对白和旁白盖成译文';
 }
 
 init();

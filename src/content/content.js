@@ -17,6 +17,7 @@
     TRANSLATE_TEXTS: 'TRANSLATE_TEXTS',
     TRANSLATE_ONE: 'TRANSLATE_ONE',
     SUMMARIZE: 'SUMMARIZE',
+    TRANSLATE_MANGA: 'TRANSLATE_MANGA',
     ABORT: 'ABORT',
   };
   const EVT = { RESULT: 'RESULT', DELTA: 'DELTA', ERROR: 'ERROR' };
@@ -25,9 +26,12 @@
     CMD_TRANSLATE_PAGE: 'CMD_TRANSLATE_PAGE',
     CMD_SUMMARIZE_PAGE: 'CMD_SUMMARIZE_PAGE',
     CMD_TRANSLATE_SELECTION: 'CMD_TRANSLATE_SELECTION',
+    CMD_MANGA_TRANSLATE: 'CMD_MANGA_TRANSLATE',
     RUN_TRANSLATE_PAGE: 'RUN_TRANSLATE_PAGE',
     RUN_SUMMARIZE_PAGE: 'RUN_SUMMARIZE_PAGE',
     RUN_TRANSLATE_SELECTION: 'RUN_TRANSLATE_SELECTION',
+    RUN_MANGA_TRANSLATE: 'RUN_MANGA_TRANSLATE',
+    CAPTURE_VIEWPORT: 'CAPTURE_VIEWPORT',
     CACHE_CLEARED: 'CACHE_CLEARED',
     GET_STATE: 'GET_STATE',
     GET_PAGE_STATUS: 'GET_PAGE_STATUS',
@@ -180,7 +184,7 @@
   async function getSettings(force = false) {
     if (settingsCache && !force) return settingsCache;
     const res = await sendMessage({ type: MSG.GET_SETTINGS });
-    settingsCache = res?.ok ? res.settings : { targetLang: 'auto', pageMode: 'replace', disableThinking: true };
+    settingsCache = res?.ok ? res.settings : { targetLang: 'zh', pageMode: 'replace', disableThinking: true };
     return settingsCache;
   }
 
@@ -303,6 +307,17 @@
     /* 实心填充上换实色，不用 filter: brightness()——深色下底色是亮青，brightness 会算错 */
     .ait-selbtn:hover { background: var(--ait-primary-hover); }
     .ait-selbtn:focus-visible { outline: 2px solid var(--ait-primary); outline-offset: 2px; }
+    .ait-selbtn, .ait-iconbtn, .ait-textbtn {
+      transition: background-color .18s cubic-bezier(.22,1,.36,1), color .18s cubic-bezier(.22,1,.36,1), transform .14s cubic-bezier(.22,1,.36,1);
+    }
+    .ait-selbtn:active, .ait-iconbtn:active, .ait-textbtn:active { transform: scale(.96); }
+    .ait-selbtn:not([hidden]) { animation: ait-pop .2s cubic-bezier(.22,1,.36,1); }
+    .ait-card:not([hidden]) { animation: ait-pop .22s cubic-bezier(.22,1,.36,1); }
+    .ait-panel:not([hidden]) { animation: ait-drawer .28s cubic-bezier(.22,1,.36,1); }
+    .ait-toast { animation: ait-toast-in .22s cubic-bezier(.22,1,.36,1); }
+    @keyframes ait-pop { from { opacity: 0; transform: translateY(6px) scale(.96); } to { opacity: 1; transform: none; } }
+    @keyframes ait-drawer { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+    @keyframes ait-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
     .ait-card { width: 380px; max-width: min(88vw, 380px); overflow: hidden; }
     .ait-head {
@@ -336,6 +351,14 @@
     .ait-li .ait-dot { color: var(--ait-primary); flex: none; }
     .ait-li .ait-num { font-weight: 600; min-width: 14px; }
     .ait-gap { height: 6px; }
+    .ait-manga { position: fixed; inset: 0; z-index: 2147483645; pointer-events: none; }
+    .ait-manga-box {
+      position: absolute; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+      text-align: center; font-family: "Yu Gothic", "Yu Gothic UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+      font-weight: 700; line-height: 1; letter-spacing: 0.04em; overflow: hidden; word-break: break-all;
+      pointer-events: none; padding: 0;
+    }
+    .ait-manga-box[data-vertical="1"] { writing-mode: vertical-rl; text-orientation: upright; }
     code { background: var(--ait-primary-weak); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
     .ait-error { color: var(--ait-err); }
     strong { font-weight: 700; }
@@ -649,18 +672,82 @@
     pageState.watchThrottled = false;
   }
 
+  function rememberedTranslation(text) {
+    const key = String(text || '').trim();
+    if (!key) return '';
+    const hit = watchMemory.map.get(key);
+    if (!hit || String(hit).trim() === key) return '';
+    return hit;
+  }
+
+  /** 把一条已记住的译文写回文本节点。返回是否写上了。 */
+  function writeRemembered(node, raw) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest(SKIP_SELECTOR)) return false;
+    const target = rememberedTranslation(raw);
+    if (!target || !node.parentNode) return false;
+    const leading = (String(raw).match(/^\s*/) || [''])[0];
+    const trailing = (String(raw).match(/\s*$/) || [''])[0];
+    if (!pageState.originals.has(node)) pageState.originals.set(node, raw);
+    node.nodeValue = `${leading}${target}${trailing}`;
+    if ((settingsCache?.pageMode || 'replace') === 'bilingual') {
+      const next = node.nextSibling;
+      if (!next || !next.classList?.contains('ait-trans-node')) {
+        const span = document.createElement('span');
+        span.className = 'ait-trans-node notranslate';
+        span.textContent = ` ${target}`;
+        node.parentNode.insertBefore(span, node.nextSibling);
+        pageState.inserted.push(span);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 页面刚把原文画回来时，在这一轮变动里立刻写回译文。
+   * 若等防抖后再写，用户会看见原文闪一下。
+   */
+  function replayRemembered(root) {
+    if (!pageState.active || !root) return;
+    if (root.nodeType === 3) {
+      if (!pageState.originals.has(root)) writeRemembered(root, root.nodeValue || '');
+      return;
+    }
+    if (root.nodeType !== 1 || !root.isConnected) return;
+    if (root.closest?.(SKIP_SELECTOR)) return;
+    const nodes = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      nodes.push(node);
+      node = walker.nextNode();
+    }
+    for (const text of nodes) {
+      if (!pageState.originals.has(text)) writeRemembered(text, text.nodeValue || '');
+    }
+  }
+
   function onMutations(mutations) {
     if (!pageState.active || !pageState.observer) return;
     for (const m of mutations) {
       if (m.type === 'characterData') {
-        // 我们自己的写入会把节点登记进 originals，据此排除，避免自我触发成死循环
         const target = m.target;
-        if (target && target.nodeType === 3 && target.parentElement && !pageState.originals.has(target)) {
-          pageState.watchRoots.add(target.parentElement);
+        if (!target || target.nodeType !== 3 || !target.parentElement) continue;
+        const raw = target.nodeValue || '';
+        const stored = pageState.originals.get(target);
+        // 同一节点被页面改回原文：立刻写回，不要等下一轮补译
+        if (stored != null && String(raw).trim() === String(stored).trim()) {
+          writeRemembered(target, raw);
+          continue;
         }
+        // 我们自己的写入会把节点登记进 originals，据此排除，避免自我触发成死循环
+        if (pageState.originals.has(target)) continue;
+        if (writeRemembered(target, raw)) continue;
+        pageState.watchRoots.add(target.parentElement);
       } else if (m.type === 'childList') {
         // 只扫新增节点自身，不要把父容器整个重扫：大容器上很浪费，还会捞回无关文本
         for (const added of m.addedNodes || []) {
+          replayRemembered(added);
           if (added.nodeType === 1) pageState.watchRoots.add(added);
           else if (added.nodeType === 3 && added.parentElement) pageState.watchRoots.add(added.parentElement);
         }
@@ -1056,7 +1143,7 @@
   function openSelectionCard(rect, text, { autoStarted = false, settings: preset } = {}) {
     const el = createUI();
     const card = el.card;
-    const settings = preset || settingsCache || { targetLang: 'auto' };
+    const settings = preset || settingsCache || { targetLang: 'zh' };
     settingsCache = settings;
     const langLabel = settings.targetLang === 'auto' ? '自动（中 ⇄ 英）' : settings.targetLang;
     card.innerHTML = '';
@@ -1242,7 +1329,7 @@
       toast(ok ? '已复制总结' : '复制失败', ok ? 'info' : 'error');
     };
 
-    const settings = settingsCache || { targetLang: 'auto' };
+    const settings = settingsCache || { targetLang: 'zh' };
     const pageText = extractPageText();
 
     return startRequest(
@@ -1303,6 +1390,432 @@
   }
 
   /* ---------------------------------------------------------------- */
+  /* 漫画翻译                                                          */
+  /* ---------------------------------------------------------------- */
+
+  let mangaLibPromise = null;
+  let layoutMangaPatch = null;
+  let mangaOn = false;
+  let mangaTimer = 0;
+  let mangaDebounce = 0;
+  let mangaFrame = 0;
+  let mangaObserver = null;
+  let mangaRequest = null;
+  let mangaScanning = false;
+  let mangaScanAgain = false;
+  let mangaFoundSurface = false;
+  let mangaMissingToast = false;
+  const mangaCache = new Map();
+  const mangaFp = new WeakMap();
+  const mangaInflight = new Set();
+  let mangaBoxes = [];
+
+  function loadMangaLib() {
+    if (!mangaLibPromise) {
+      mangaLibPromise = import(chrome.runtime.getURL('src/lib/manga.js')).then((lib) => {
+        layoutMangaPatch = lib.layoutMangaPatch;
+        return lib;
+      });
+    }
+    return mangaLibPromise;
+  }
+
+  function rememberManga(key, value) {
+    if (mangaCache.has(key)) mangaCache.delete(key);
+    mangaCache.set(key, value);
+    while (mangaCache.size > 30) mangaCache.delete(mangaCache.keys().next().value);
+  }
+
+  function ensureMangaLayer() {
+    const el = createUI();
+    if (el.manga) return el.manga;
+    const layer = document.createElement('div');
+    layer.className = 'ait-manga';
+    el.root.appendChild(layer);
+    el.manga = layer;
+    return layer;
+  }
+
+  function clearMangaBoxes() {
+    for (const box of mangaBoxes) box.node.remove();
+    mangaBoxes = [];
+  }
+
+  function clearBoxesFor(el) {
+    mangaBoxes = mangaBoxes.filter((box) => {
+      if (box.el !== el) return true;
+      box.node.remove();
+      return false;
+    });
+  }
+
+  function placeMangaBoxes() {
+    mangaBoxes = mangaBoxes.filter((box) => {
+      if (!box.el.isConnected) {
+        box.node.remove();
+        return false;
+      }
+      const rect = box.el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) {
+        box.node.style.display = 'none';
+        return true;
+      }
+      box.node.style.display = 'flex';
+      const regionW = box.region.w * rect.width;
+      const regionH = box.region.h * rect.height;
+      const layout = layoutMangaPatch
+        ? layoutMangaPatch({ width: regionW, height: regionH, text: box.node.textContent })
+        : { offsetX: 0, offsetY: 0, width: regionW, height: regionH, font: 16, vertical: regionH >= regionW };
+      box.node.style.left = `${rect.left + box.region.x * rect.width + layout.offsetX}px`;
+      box.node.style.top = `${rect.top + box.region.y * rect.height + layout.offsetY}px`;
+      box.node.style.width = `${layout.width}px`;
+      box.node.style.height = `${layout.height}px`;
+      box.node.style.fontSize = `${layout.font}px`;
+      box.node.dataset.vertical = layout.vertical ? '1' : '0';
+      return true;
+    });
+  }
+
+  function paintManga(el, entry, key) {
+    if (!entry || entry.status !== 'ok') {
+      clearBoxesFor(el);
+      return;
+    }
+    const existing = mangaBoxes.filter((box) => box.el === el);
+    if (existing.length === entry.regions.length && existing.every((box) => box.key === key)) return;
+    clearBoxesFor(el);
+    const layer = ensureMangaLayer();
+    for (const region of entry.regions) {
+      const node = document.createElement('div');
+      node.className = 'ait-manga-box';
+      node.textContent = region.translation;
+      node.style.background = region.background || '#ffffff';
+      node.style.color = region.color || '#1a1a1a';
+      layer.appendChild(node);
+      mangaBoxes.push({ el, region, node, key });
+    }
+    placeMangaBoxes();
+  }
+
+  /** 普通图片用地址当指纹。截图像素会把已经盖上的译文拍进去，指纹来回变，译文就会一闪一闪。 */
+  function imageToken(el) {
+    if (!(el instanceof HTMLImageElement)) return '';
+    const src = el.currentSrc || el.src || '';
+    if (!src || src.startsWith('data:') || src.startsWith('blob:')) return '';
+    return `img:${src}:${el.naturalWidth}x${el.naturalHeight}`;
+  }
+
+  function hashCanvas(source, fnv1a32) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 32;
+    canvas.height = 32;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(source, 0, 0, 32, 32);
+    return fnv1a32(ctx.getImageData(0, 0, 32, 32).data);
+  }
+
+  function packCanvas(source) {
+    const attempts = [
+      { edge: 1600, quality: 0.85 },
+      { edge: 1280, quality: 0.7 },
+    ];
+    let dataUrl = '';
+    let packed = source;
+    for (const attempt of attempts) {
+      const scale = Math.min(1, attempt.edge / Math.max(source.width, source.height));
+      const width = Math.max(1, Math.round(source.width * scale));
+      const height = Math.max(1, Math.round(source.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext('2d', { willReadFrequently: true }).drawImage(source, 0, 0, width, height);
+      packed = canvas;
+      dataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
+      if (dataUrl.length <= 3500000) break;
+    }
+    return { dataUrl, canvas: packed };
+  }
+
+  function loadImage(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('图片读取失败'));
+      img.src = src;
+    });
+  }
+
+  async function cloneCanvas(source) {
+    const canvas = document.createElement('canvas');
+    canvas.width = source.width;
+    canvas.height = source.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(source, 0, 0);
+    ctx.getImageData(0, 0, 1, 1);
+    return canvas;
+  }
+
+  async function cropScreenshot(dataUrl, rect, dpr) {
+    const img = await loadImage(dataUrl);
+    const sx = Math.max(0, Math.round(rect.left * dpr));
+    const sy = Math.max(0, Math.round(rect.top * dpr));
+    const sw = Math.max(1, Math.min(img.naturalWidth - sx, Math.round(rect.width * dpr)));
+    const sh = Math.max(1, Math.min(img.naturalHeight - sy, Math.round(rect.height * dpr)));
+    const canvas = document.createElement('canvas');
+    canvas.width = sw;
+    canvas.height = sh;
+    canvas.getContext('2d', { willReadFrequently: true }).drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+    return canvas;
+  }
+
+  async function captureSurface(el) {
+    if (el instanceof HTMLCanvasElement && el.width > 0 && el.height > 0) {
+      try {
+        return await cloneCanvas(el);
+      } catch {
+        /* 画布被污染，改截当前画面 */
+      }
+    }
+    if (el instanceof HTMLImageElement && el.naturalWidth > 0 && el.complete) {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = el.naturalWidth;
+        canvas.height = el.naturalHeight;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(el, 0, 0);
+        ctx.getImageData(0, 0, 1, 1);
+        return canvas;
+      } catch {
+        /* 跨域图片，改截当前画面 */
+      }
+    }
+    const rect = el.getBoundingClientRect();
+    const layer = ui?.manga;
+    const previous = layer ? layer.style.visibility : '';
+    if (layer) layer.style.visibility = 'hidden';
+    try {
+      // 等浏览器把遮盖藏起来再截，否则截图里会带上译文
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const shot = await sendMessage({ type: MSG.CAPTURE_VIEWPORT });
+      if (!shot?.ok || !shot.dataUrl) return null;
+      return await cropScreenshot(shot.dataUrl, rect, window.devicePixelRatio || 1);
+    } catch {
+      return null;
+    } finally {
+      if (layer) layer.style.visibility = previous;
+    }
+  }
+
+  function measureSurface(el, index) {
+    const rect = el.getBoundingClientRect();
+    const left = Math.max(rect.left, 0);
+    const top = Math.max(rect.top, 0);
+    const right = Math.min(rect.right, window.innerWidth);
+    const bottom = Math.min(rect.bottom, window.innerHeight);
+    return {
+      id: String(index),
+      el,
+      width: rect.width,
+      height: rect.height,
+      visibleWidth: Math.max(0, right - left),
+      visibleHeight: Math.max(0, bottom - top),
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+    };
+  }
+
+  async function styleRegions(lib, bitmap, regions) {
+    let image = null;
+    try {
+      image = bitmap.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, bitmap.width, bitmap.height);
+    } catch {
+      image = null;
+    }
+    return regions.map((region) => ({
+      ...region,
+      ...(image ? lib.sampleBubble(image, region) : { background: '#ffffff', color: '#1a1a1a' }),
+    }));
+  }
+
+  function stopMangaWatch() {
+    window.clearInterval(mangaTimer);
+    window.clearTimeout(mangaDebounce);
+    window.cancelAnimationFrame(mangaFrame);
+    mangaTimer = 0;
+    mangaDebounce = 0;
+    mangaFrame = 0;
+    mangaObserver?.disconnect();
+    mangaObserver = null;
+    window.removeEventListener('scroll', onMangaActivity, true);
+    window.removeEventListener('resize', onMangaActivity);
+    document.removeEventListener('click', onMangaActivity, true);
+    document.removeEventListener('keyup', onMangaActivity, true);
+  }
+
+  function stopManga({ announce = true } = {}) {
+    mangaOn = false;
+    stopMangaWatch();
+    mangaRequest?.abort();
+    mangaRequest = null;
+    clearMangaBoxes();
+    if (announce) toast('已关闭漫画翻译');
+  }
+
+  function onMangaActivity() {
+    if (!mangaOn) return;
+    window.clearTimeout(mangaDebounce);
+    mangaDebounce = window.setTimeout(() => {
+      scanManga();
+    }, 400);
+  }
+
+  function watchMangaFrame() {
+    if (!mangaOn) return;
+    placeMangaBoxes();
+    mangaFrame = window.requestAnimationFrame(watchMangaFrame);
+  }
+
+  async function requestManga(lib, el, bitmap, key) {
+    if (mangaInflight.has(key)) return;
+    mangaInflight.add(key);
+    const settings = await getSettings();
+    const packed = packCanvas(bitmap);
+    const request = startRequest(REQ.TRANSLATE_MANGA, {
+      image: packed.dataUrl,
+      sourceLang: settings?.sourceLang,
+      targetLang: settings?.targetLang,
+    });
+    mangaRequest = request;
+    try {
+      const result = await request.promise;
+      if (!mangaOn) return;
+      const regions = await styleRegions(lib, bitmap, result?.regions || []);
+      if (!regions.length) {
+        rememberManga(key, { status: 'empty', regions: [] });
+        clearBoxesFor(el);
+        toast('这一页没有对白或旁白');
+        return;
+      }
+      const entry = { status: 'ok', regions };
+      rememberManga(key, entry);
+      paintManga(el, entry, key);
+    } catch (err) {
+      if (!mangaOn || err?.code === 'ABORTED') return;
+      if (err?.code === 'CONTENT_REFUSED' || err?.code === 'TRUNCATED' || err?.code === 'PARSE_ERROR') {
+        rememberManga(key, { status: err.code === 'CONTENT_REFUSED' ? 'refused' : 'failed', regions: [] });
+        clearBoxesFor(el);
+        toast(err.message || '这一页没有翻译', 'error', 6000);
+        return;
+      }
+      toast(err?.message || '漫画翻译失败', 'error', 6000);
+      stopManga({ announce: false });
+    } finally {
+      if (mangaRequest === request) mangaRequest = null;
+      mangaInflight.delete(key);
+    }
+  }
+
+  async function scanMangaOnce() {
+    if (!mangaOn) return;
+    const lib = await loadMangaLib();
+    const settings = await getSettings();
+    const nodes = [...document.querySelectorAll('canvas, img')].filter((el) => !el.closest('.ait-host'));
+    const measured = nodes.map(measureSurface);
+    const ids = new Set(lib.pickMangaSurfaces(measured));
+    const picked = measured.filter((item) => ids.has(item.id));
+    if (!picked.length) {
+      clearMangaBoxes();
+      if (!mangaFoundSurface && !mangaMissingToast) {
+        mangaMissingToast = true;
+        toast('没有找到漫画页面');
+      }
+      return;
+    }
+    mangaFoundSurface = true;
+    const suffix = lib.mangaCacheSuffix(settings);
+    for (const item of picked) {
+      if (!mangaOn) return;
+      const token = imageToken(item.el);
+      let bitmap = null;
+      let key = '';
+      if (token) {
+        key = `${token}:${suffix}`;
+      } else {
+        bitmap = await captureSurface(item.el);
+        if (!bitmap) continue;
+        key = `${hashCanvas(bitmap, lib.fnv1a32)}:${suffix}`;
+      }
+      const cached = mangaCache.get(key);
+      if (cached) {
+        if (cached.status === 'ok') paintManga(item.el, cached, key);
+        mangaFp.set(item.el, { key, since: Date.now() });
+        continue;
+      }
+      const prev = mangaFp.get(item.el);
+      if (!prev || prev.key !== key) {
+        if (prev?.key) clearBoxesFor(item.el);
+        mangaFp.set(item.el, { key, since: Date.now(), bitmap });
+        continue;
+      }
+      if (Date.now() - prev.since < 400 || mangaInflight.has(key)) continue;
+      if (!bitmap) {
+        bitmap = prev.bitmap || (await captureSurface(item.el));
+        if (!bitmap) continue;
+      }
+      await requestManga(lib, item.el, bitmap, key);
+    }
+  }
+
+  async function scanManga() {
+    if (!mangaOn) return;
+    if (mangaScanning) {
+      mangaScanAgain = true;
+      return;
+    }
+    mangaScanning = true;
+    try {
+      await scanMangaOnce();
+    } catch (err) {
+      if (mangaOn && err?.code !== 'ABORTED') toast(err?.message || '漫画翻译失败', 'error', 6000);
+    } finally {
+      mangaScanning = false;
+      if (mangaScanAgain && mangaOn) {
+        mangaScanAgain = false;
+        onMangaActivity();
+      }
+    }
+  }
+
+  function startManga() {
+    if (mangaOn) {
+      stopManga();
+      return;
+    }
+    mangaOn = true;
+    mangaFoundSurface = false;
+    mangaMissingToast = false;
+    window.addEventListener('scroll', onMangaActivity, true);
+    window.addEventListener('resize', onMangaActivity);
+    document.addEventListener('click', onMangaActivity, true);
+    document.addEventListener('keyup', onMangaActivity, true);
+    mangaObserver = new MutationObserver(onMangaActivity);
+    mangaObserver.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['src', 'srcset', 'width', 'height'],
+    });
+    mangaTimer = window.setInterval(onMangaActivity, 700);
+    watchMangaFrame();
+    scanManga();
+    window.setTimeout(() => {
+      if (mangaOn) scanManga();
+    }, 450);
+  }
+
+  /* ---------------------------------------------------------------- */
   /* 事件绑定                                                          */
   /* ---------------------------------------------------------------- */
 
@@ -1349,7 +1862,7 @@
       const chord = parts.join('+');
       const current = settingsCache;
       if (!current) return;
-      if (chord !== current.shortcutPage && chord !== current.shortcutSummarize && chord !== current.shortcutSelection) {
+      if (chord !== current.shortcutPage && chord !== current.shortcutSummarize && chord !== current.shortcutSelection && chord !== current.shortcutManga) {
         return;
       }
       event.preventDefault();
@@ -1360,6 +1873,10 @@
       }
       if (chord === current.shortcutSummarize) {
         summarizePageWithUI();
+        return;
+      }
+      if (chord === current.shortcutManga) {
+        startManga();
         return;
       }
       const text = (window.getSelection()?.toString() || '').trim();
@@ -1396,6 +1913,7 @@
         ok: true,
         translated: pageState.active,
         running: pageState.running,
+        manga: mangaOn,
       });
       return true;
     }
@@ -1425,6 +1943,11 @@
     }
     if (type === MSG.CMD_SUMMARIZE_PAGE || type === MSG.RUN_SUMMARIZE_PAGE) {
       summarizePageWithUI();
+      sendResponse({ ok: true });
+      return true;
+    }
+    if (type === MSG.CMD_MANGA_TRANSLATE || type === MSG.RUN_MANGA_TRANSLATE) {
+      getSettings(true).then(() => startManga());
       sendResponse({ ok: true });
       return true;
     }
