@@ -107,23 +107,35 @@ function extractJsonArray(raw) {
   }
 }
 
-/** 解析模型输出。拟声词、缺字段和落在画面外的框会被丢掉。合法框会扩 2%。 */
+const SFX_LIMIT = 8;
+
+/**
+ * 解析模型输出。缺字段和落在画面外的框会被丢掉。对白、旁白的框会扩 2%。
+ * 拟声词不擦字、不嵌字，单独放在 sfx 里：译文、一句解读和原来的框（不扩），页面上只贴一个小标注。
+ * 模型没有真的翻译（译文和原文一样）的拟声词也丢掉。
+ */
 export function parseMangaRegions(raw) {
   const data = extractJsonArray(raw);
-  if (!Array.isArray(data)) return { ok: false, reason: 'parse', regions: [] };
+  if (!Array.isArray(data)) return { ok: false, reason: 'parse', regions: [], sfx: [] };
   const regions = [];
+  const sfx = [];
   for (const item of data) {
     if (!item || typeof item !== 'object') continue;
-    if (item.type === 'sfx') continue;
-    if (item.type !== 'dialogue' && item.type !== 'narration') continue;
+    if (item.type !== 'dialogue' && item.type !== 'narration' && item.type !== 'sfx') continue;
     const text = String(item.text ?? '').trim();
     const translation = String(item.translation ?? '').trim();
     if (!text || !translation) continue;
     const box = clampBox(item);
     if (!box) continue;
+    if (item.type === 'sfx') {
+      if (translation === text || sfx.length >= SFX_LIMIT) continue;
+      const note = String(item.note ?? '').trim().slice(0, 120);
+      sfx.push({ type: 'sfx', text, translation: translation.slice(0, 24), note, ...box });
+      continue;
+    }
     regions.push({ type: item.type, text, translation, ...expandBox(box) });
   }
-  return { ok: true, regions };
+  return { ok: true, regions, sfx };
 }
 
 function median(values) {
@@ -1348,8 +1360,8 @@ export function layoutMangaVertical({ area, text, minFont = 10, maxFont = 48 }) 
     return { top: area.top + a * step, bottom: area.top + (b + 1) * step };
   };
   const attempt = (font) => {
-    const pitch = font * 1.06;
-    const colW = font * 1.25;
+    const pitch = font * 1.15;
+    const colW = font * 1.3;
     const maxCols = Math.max(1, Math.floor((area.wide.R - area.wide.L) / colW) + 1);
     for (let n = 1; n <= Math.min(maxCols, chars.length); n += 1) {
       const xs = [];
@@ -1423,12 +1435,10 @@ export function layoutMangaVertical({ area, text, minFont = 10, maxFont = 48 }) 
   const { font, pitch, xs, ranges, cols } = best;
   const glyphs = [];
   const lines = [];
-  // 竖排各列从同一高度起笔，短的列在下面留空；整体按最长的一列在区域里居中
-  const tallest = font + (Math.max(...cols.map((col) => col.length)) - 1) * pitch;
-  const common = area.cy - tallest / 2;
+  // 每列各自绕区域的竖向中线居中（椭圆、花生形的气泡里，各列能用的高度不一样）
   cols.forEach((col, k) => {
     const height = font + (col.length - 1) * pitch;
-    const top = Math.max(ranges[k].top, Math.min(ranges[k].bottom - height, common));
+    const top = Math.max(ranges[k].top, Math.min(ranges[k].bottom - height, area.cy - height / 2));
     col.forEach((ch, j) => {
       let x = xs[k];
       let y = top + j * pitch + font / 2;
@@ -1749,7 +1759,7 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       blocks.push({
         members,
         rect: unionRect(members.map((m) => m.rect)),
-        grow: 1.35,
+        grow: 1.7,
         area: whole,
         patch,
         style,
@@ -1763,7 +1773,7 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       const anchor = { x: (rect.x0 + rect.x1) / 2, y: (rect.y0 + rect.y1) / 2 };
       const own = bubbleArea(bubble, win, anchor);
       const usable = own.bottom - own.top > (rect.y1 - rect.y0) * 0.4 && own.wide.R - own.wide.L > (rect.x1 - rect.x0) * 0.4;
-      blocks.push({ members: cluster, rect, grow: 1.35, area: usable ? own : clipArea(whole, rect), patch, style });
+      blocks.push({ members: cluster, rect, grow: 1.7, area: usable ? own : clipArea(whole, rect), patch, style });
     });
   }
   const items = [];
@@ -1970,6 +1980,7 @@ function outcome(action, extra) {
     code: extra.code || '',
     message: extra.message || '',
     regions: extra.regions || [],
+    sfx: extra.sfx || [],
     usage: extra.usage || null,
     requestCount: extra.requestCount,
     sourceLang: extra.sourceLang,
@@ -2060,6 +2071,7 @@ export async function runMangaTranslation({ dataUrl, sourceLang = 'auto', target
     }
     return outcome('ok', {
       regions: parsed.regions,
+      sfx: parsed.sfx,
       usage,
       requestCount: state.attempt,
       sourceLang,

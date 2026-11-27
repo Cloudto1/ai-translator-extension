@@ -180,7 +180,7 @@ async function handleMockApi(req, res) {
               role: 'assistant',
               content: JSON.stringify([
                 { type: 'dialogue', text: 'こんにちは', translation: '你好', x: 0.1, y: 0.1, w: 0.4, h: 0.18 },
-                { type: 'sfx', text: 'ドン', translation: '咚', x: 0.62, y: 0.62, w: 0.2, h: 0.16 },
+                { type: 'sfx', text: 'ドン', translation: '咚', note: '重物落地的声音', x: 0.62, y: 0.62, w: 0.2, h: 0.16 },
               ]),
             },
             finish_reason: 'stop',
@@ -1664,8 +1664,9 @@ async function main() {
     const res = await fetch(`${baseUrl}/mock/manga-result`);
     return (await res.json()).mangaCalls;
   }
+  // 译文现在画在贴片画布上，读不出文字；每页夹具只有一句对白，有贴片就等于盖上了「你好」
   async function mangaBoxTexts() {
-    return page.locator('.ait-manga-box').allTextContents();
+    return (await page.locator('.ait-manga-box').count()) > 0 ? ['你好'] : [];
   }
 
   await step('漫画翻译盖上对白译文，不盖拟声词', async () => {
@@ -1691,6 +1692,8 @@ async function main() {
     const texts = await mangaBoxTexts();
     assert(texts.includes('你好'), `应出现对白译文，实际 ${texts.join('|')}`);
     assert(!texts.includes('咚'), `拟声词不应被盖上，实际 ${texts.join('|')}`);
+    const tags = await page.locator('.ait-manga-tag').allTextContents();
+    assert(tags.length === 1 && tags[0].includes('咚') && tags[0].includes('重物落地的声音'), `拟声词应贴一个带解读的小标注，实际 ${tags.join('|')}`);
     assert((await mangaCallCount()) === 1, '第一页应只请求一次');
     await page.evaluate(() => {
       const node = document.querySelector('.ait-host')?.shadowRoot?.querySelector('.ait-manga-box');

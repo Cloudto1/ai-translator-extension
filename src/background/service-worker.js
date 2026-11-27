@@ -442,6 +442,7 @@ chrome.runtime.onConnect.addListener((port) => {
           type: EVT.RESULT,
           data: {
             regions: outcome.regions,
+            sfx: outcome.sfx,
             sourceLang: outcome.sourceLang,
             targetLang: outcome.targetLang,
           },

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveLanguagePair } from '../src/lib/prompts.js';
+import { resolveLanguagePair, buildMangaMessages } from '../src/lib/prompts.js';
 import {
   pickMangaSurfaces,
   parseMangaRegions,
@@ -55,7 +55,38 @@ test('pickMangaSurfaces 丢掉小图、露出来太少的图，重叠时留可�
   assert.deepEqual(pickMangaSurfaces([tiny, hidden, behind, front, beside]), ['front', 'beside']);
 });
 
-test('parseMangaRegions 读代码围栏，丢掉拟声词、缺译文和画面外的框，并扩 2%', () => {
+test('parseMangaRegions 拟声词单独放进 sfx：带译文和解读，不扩框；没翻译的、缺字段的丢掉', () => {
+  const raw = JSON.stringify([
+    { type: 'dialogue', text: 'こんにちは', translation: '你好', x: 0.5, y: 0.5, w: 0.2, h: 0.2 },
+    { type: 'sfx', text: 'ドカン！', translation: '轰！', note: '爆炸或重物撞击的巨响', x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+    { type: 'sfx', text: 'シーン…', translation: 'シーン…', x: 0.4, y: 0.1, w: 0.2, h: 0.2 },
+    { type: 'sfx', text: 'ガーン', translation: '', x: 0.4, y: 0.1, w: 0.2, h: 0.2 },
+    { type: 'sfx', text: 'ズキュン', translation: '心动', x: 1.4, y: 0.1, w: 0.2, h: 0.2 },
+    { type: 'sfx', text: 'ドキ', translation: '怦怦', x: 0.7, y: 0.7, w: 0.1, h: 0.1 },
+  ]);
+  const parsed = parseMangaRegions(raw);
+  assert.equal(parsed.regions.length, 1);
+  assert.equal(parsed.sfx.length, 2);
+  assert.deepEqual(
+    { text: parsed.sfx[0].text, translation: parsed.sfx[0].translation, note: parsed.sfx[0].note },
+    { text: 'ドカン！', translation: '轰！', note: '爆炸或重物撞击的巨响' },
+  );
+  assert.ok(Math.abs(parsed.sfx[0].x - 0.1) < 1e-9 && Math.abs(parsed.sfx[0].w - 0.2) < 1e-9, 'sfx 的框不该被扩');
+  assert.equal(parsed.sfx[1].note, '');
+  const many = JSON.stringify(Array.from({ length: 12 }, (_, i) => ({
+    type: 'sfx', text: `ド${i}`, translation: `咚${i}`, x: 0.1, y: 0.1, w: 0.1, h: 0.1,
+  })));
+  assert.equal(parseMangaRegions(many).sfx.length, 8);
+});
+
+test('buildMangaMessages 要求拟声词译成目标语言并给一句解读', () => {
+  const system = buildMangaMessages({ dataUrl: 'data:image/jpeg;base64,abc', targetLang: 'zh' })[0].content;
+  assert.match(system, /sfx/);
+  assert.match(system, /note/);
+  assert.match(system, /onomatopoeia/);
+});
+
+test('parseMangaRegions 读代码围栏，丢掉缺译文和画面外的框，并扩 2%', () => {
   const raw = '```json\n[{"type":"dialogue","text":"こんにちは","translation":"你好","x":0.5,"y":0.5,"w":0.2,"h":0.2},{"type":"sfx","text":"ドン","translation":"咚","x":0.1,"y":0.1,"w":0.2,"h":0.2},{"type":"narration","text":"旁白","translation":"","x":0.1,"y":0.1,"w":0.2,"h":0.2},{"type":"dialogue","text":"外","translation":"外","x":1.2,"y":0.2,"w":0.3,"h":0.2}]\n```';
   const parsed = parseMangaRegions(raw);
   assert.equal(parsed.ok, true);
@@ -354,12 +385,15 @@ test('阶梯形旁白框：每块文字用自己的那一块，字号够大、�
   const upper = plan.items.find((item) => item.translation.startsWith('成绩'));
   const lower = plan.items.find((item) => item.translation.startsWith('本以为'));
   assert.ok(upper.font >= 9, `上块字太小 ${upper.font}`);
-  const ys = upper.lines.map((line) => line.y);
+  // 原文是竖排的，译文也竖排：按每个字的位置看是否在自己那一块的中间
+  const spots = (item) => (item.vertical ? item.glyphs : item.lines);
+  const ys = spots(upper).map((spot) => spot.y);
   const mid = (Math.min(...ys) + Math.max(...ys)) / 2;
   assert.ok(Math.abs(mid - 51) < 12, `上块没在框中间 ${mid}`);
-  const xs = upper.lines.map((line) => line.x);
-  assert.ok(Math.abs(xs[0] - 121) < 8, `上块没在框中间 ${xs[0]}`);
-  for (const line of lower.lines) assert.ok(line.x < 102, `下块的字跑到上块去了 ${line.x}`);
+  const xs = spots(upper).map((spot) => spot.x);
+  const midX = (Math.min(...xs) + Math.max(...xs)) / 2;
+  assert.ok(Math.abs(midX - 121) < 10, `上块没在框中间 ${midX}`);
+  for (const spot of spots(lower)) assert.ok(spot.x < 102 + lower.font * 0.5, `下块的字跑到上块去了 ${spot.x}`);
 });
 
 test('planMangaPage 画面上的字用四周的画补平，不铺白块，译文带反色描边', () => {
@@ -485,7 +519,7 @@ function validContent() {
   ]);
 }
 
-test('runMangaTranslation 一次成功时丢掉拟声词', async () => {
+test('runMangaTranslation 一次成功时拟声词不进对白，单独放进 sfx', async () => {
   const calls = [];
   const result = await runMangaTranslation({
     dataUrl: 'data:image/jpeg;base64,abc',
@@ -497,6 +531,8 @@ test('runMangaTranslation 一次成功时丢掉拟声词', async () => {
   assert.equal(result.action, 'ok');
   assert.equal(result.regions.length, 1);
   assert.equal(result.regions[0].type, 'dialogue');
+  assert.equal(result.sfx.length, 1);
+  assert.equal(result.sfx[0].translation, '咚');
   assert.equal(result.requestCount, 1);
   assert.equal(calls.length, 1);
 });

@@ -356,6 +356,23 @@
       position: absolute; display: block; pointer-events: none;
       background: transparent; padding: 0; margin: 0; border: 0;
     }
+    .ait-manga-tag {
+      position: absolute; display: block; pointer-events: auto; cursor: help;
+      max-width: 160px; padding: 2px 8px; border-radius: 999px;
+      background: #fff; color: #1f2430; border: 1px solid var(--ait-primary-line, #e5c8d4);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, .22);
+      font: 700 13px/1.4 "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      white-space: nowrap; text-align: center;
+    }
+    .ait-manga-tag .ait-manga-note {
+      display: none; position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%);
+      width: max-content; max-width: 220px; padding: 6px 9px; border-radius: 8px;
+      background: rgba(30, 32, 40, .94); color: #fff; font-weight: 400; font-size: 12px; line-height: 1.5;
+      white-space: normal; text-align: left;
+    }
+    .ait-manga-tag.ait-up .ait-manga-note { top: auto; bottom: calc(100% + 6px); }
+    .ait-manga-tag:hover .ait-manga-note { display: block; }
+    .ait-manga-tag .ait-manga-from { opacity: .55; font-weight: 400; font-size: 11px; margin-right: 4px; }
     code { background: var(--ait-primary-weak); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
     .ait-error { color: var(--ait-err); }
     strong { font-weight: 700; }
@@ -424,6 +441,8 @@
 
   function toast(message, type = 'info', duration = 3200) {
     const el = createUI();
+    // 屏幕上已经有同一句提示就不再叠一条
+    if ([...el.toasts.children].some((child) => child.textContent === message)) return;
     const node = document.createElement('div');
     node.className = `ait-toast${type === 'error' ? ' err' : ''}`;
     node.textContent = message;
@@ -905,8 +924,9 @@
         }
         return;
       }
+      // 这里不能把 watchThrottled 清掉：数字一直在跳的页面（监控面板、行情）每过一分钟
+      // 配额放开又很快用完，清掉就会每分钟弹一次同样的提示。它只在停止/重新开始翻译时复位。
       pageState.watchRetryAt = 0;
-      pageState.watchThrottled = false;
       pageState.watchRoundAt.push(now);
 
       const freshMap = new Map();
@@ -1591,6 +1611,18 @@
         return true;
       }
       box.node.style.display = 'block';
+      if (box.tag) {
+        // 小标注贴在拟声词下面，靠近页面底边时放到上面；水平方向别超出页面
+        const up = box.patch.y + box.patch.h > 0.9;
+        const centerX = rect.left + (box.patch.x + box.patch.w / 2) * rect.width;
+        const half = Math.min(80, rect.width / 2 - 4);
+        const x = Math.min(rect.right - half - 4, Math.max(rect.left + half + 4, centerX));
+        box.node.classList.toggle('ait-up', up);
+        box.node.style.left = `${x}px`;
+        box.node.style.top = `${up ? rect.top + box.patch.y * rect.height - 4 : rect.top + (box.patch.y + box.patch.h) * rect.height + 4}px`;
+        box.node.style.transform = up ? 'translate(-50%, -100%)' : 'translateX(-50%)';
+        return true;
+      }
       box.node.style.left = `${rect.left + box.patch.x * rect.width}px`;
       box.node.style.top = `${rect.top + box.patch.y * rect.height}px`;
       box.node.style.width = `${box.patch.w * rect.width}px`;
@@ -1604,8 +1636,9 @@
       clearBoxesFor(el);
       return;
     }
+    const tags = entry.tags || [];
     const existing = mangaBoxes.filter((box) => box.el === el);
-    if (existing.length === entry.patches.length && existing.every((box) => box.key === key)) return;
+    if (existing.length === entry.patches.length + tags.length && existing.every((box) => box.key === key)) return;
     clearBoxesFor(el);
     const layer = ensureMangaLayer();
     for (const patch of entry.patches) {
@@ -1616,6 +1649,24 @@
       node.getContext('2d').drawImage(patch.canvas, 0, 0);
       layer.appendChild(node);
       mangaBoxes.push({ el, patch, node, key });
+    }
+    // 拟声词：不动原画，只在旁边贴一个小标注，鼠标放上去看解读
+    for (const tag of tags) {
+      const node = document.createElement('div');
+      node.className = 'ait-manga-tag';
+      const from = document.createElement('span');
+      from.className = 'ait-manga-from';
+      from.textContent = tag.text;
+      node.appendChild(from);
+      node.appendChild(document.createTextNode(tag.translation));
+      if (tag.note) {
+        const note = document.createElement('span');
+        note.className = 'ait-manga-note';
+        note.textContent = tag.note;
+        node.appendChild(note);
+      }
+      layer.appendChild(node);
+      mangaBoxes.push({ el, patch: { x: tag.x, y: tag.y, w: tag.w, h: tag.h }, node, key, tag: true });
     }
     placeMangaBoxes();
   }
@@ -1802,13 +1853,16 @@
       const result = await request.promise;
       if (!mangaOn) return;
       const patches = composeMangaPage(lib, bitmap, result?.regions || []);
-      if (!patches.length) {
+      const tags = (result?.sfx || []).map((item) => ({
+        text: item.text, translation: item.translation, note: item.note || '', x: item.x, y: item.y, w: item.w, h: item.h,
+      }));
+      if (!patches.length && !tags.length) {
         rememberManga(key, { status: 'empty', patches: [] });
         clearBoxesFor(el);
         toast('这一页没有对白或旁白');
         return;
       }
-      const entry = { status: 'ok', patches };
+      const entry = { status: 'ok', patches, tags };
       rememberManga(key, entry);
       paintManga(el, entry, key);
     } catch (err) {
