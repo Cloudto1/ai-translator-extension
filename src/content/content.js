@@ -1521,6 +1521,7 @@
     ctx.lineJoin = 'round';
     for (const item of plan.items) {
       ctx.font = `700 ${item.font}px ${MANGA_FONT}`;
+      if ('letterSpacing' in ctx) ctx.letterSpacing = `${item.track || 0}px`;
       for (const line of item.lines) {
         ctx.strokeStyle = item.stroke;
         ctx.lineWidth = item.strokeWidth;
@@ -1531,10 +1532,30 @@
     }
     return plan.items.map((item) => {
       const { x0, y0, x1, y1 } = item.rect;
+      const width = x1 - x0;
+      const height = y1 - y0;
       const canvas = document.createElement('canvas');
-      canvas.width = x1 - x0;
-      canvas.height = y1 - y0;
-      canvas.getContext('2d').drawImage(work, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+      canvas.width = width;
+      canvas.height = height;
+      const pctx = canvas.getContext('2d', { willReadFrequently: true });
+      pctx.drawImage(work, x0, y0, width, height, 0, 0, width, height);
+      // 和原图一样的像素设成全透明：贴片只盖住真正擦过、画了字的地方，
+      // 不会出现一整块比周围糊或偏色的长方形，也不会挡住旁边的画
+      const patch = pctx.getImageData(0, 0, width, height);
+      const px = patch.data;
+      const src = image.data;
+      for (let y = 0; y < height; y += 1) {
+        let o = ((y0 + y) * plan.width + x0) * 4;
+        let i = y * width * 4;
+        for (let x = 0; x < width; x += 1, i += 4, o += 4) {
+          if (
+            Math.abs(px[i] - src[o]) <= 2
+            && Math.abs(px[i + 1] - src[o + 1]) <= 2
+            && Math.abs(px[i + 2] - src[o + 2]) <= 2
+          ) px[i + 3] = 0;
+        }
+      }
+      pctx.putImageData(patch, 0, 0);
       return {
         x: x0 / plan.width,
         y: y0 / plan.height,

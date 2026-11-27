@@ -137,6 +137,8 @@ export function buildMangaMessages({ dataUrl, targetLang, sourceLang = 'auto', s
     'dialogue is a speech bubble. narration is a caption box or plain text written on the artwork, such as asides and credits. sfx is a sound effect, stylized effect lettering, or a large decorative title logo.',
     'Translate dialogue and narration. For sfx, put the original text in translation and keep type as sfx.',
     'Skip UI chrome, page numbers and watermarks.',
+    'Skip the series title logo, anything printed on a book cover shown inside the page, advertisements, release dates, volume numbers, purchase buttons and big decorative lettering on the artwork.',
+    'One balloon or caption box must be exactly one item. Do not split one balloon into several boxes.',
     'If the page has no dialogue or narration, return [].',
   ];
   if (strict) rules.push('Your previous reply was not a JSON array. Reply with ONLY the JSON array.');

@@ -136,6 +136,18 @@ test('findMangaBubble 找到包住文字的气泡，速度线和灰底不算', (
   assert.equal(bubble.comp[(100 - bubble.y0) * bubble.w + (75 - bubble.x0)], 0, '字不是纸');
 });
 
+test('findMangaBubble 框跨过气泡外沿、框里外面白底更多时，仍找到气泡', () => {
+  const image = solidImage(400, 400, 255, 255, 255);
+  image.fill(128, 98, 232, 262, 0, 0, 0);
+  image.fill(130, 100, 230, 260, 255, 255, 255);
+  image.fill(150, 130, 160, 230, 15, 15, 15);
+  const rect = pixelRect(image, { x: 90 / 400, y: 120 / 400, w: 80 / 400, h: 120 / 400 });
+  const bubble = findMangaBubble(image, rect);
+  assert.ok(bubble, '外面的白底漏出去后应该改看气泡本身');
+  assert.equal(bubble.x0, 130);
+  assert.equal(bubble.x1, 230);
+});
+
 test('findMangaBubble 画面上的字没有气泡', () => {
   const image = solidImage(160, 200, 255, 255, 255);
   image.fill(70, 50, 80, 150, 15, 15, 15);
@@ -180,18 +192,159 @@ test('planMangaPage 同一只气泡里的两个框合成一块，从右往左读
   assert.equal(plan.items[0].translation, '前半句后半句');
 });
 
+test('planMangaPage 同一气泡里上下拆开的框合成一段，不叠字', () => {
+  const image = bubblePage();
+  const plan = planMangaPage(image, [
+    { type: 'narration', text: '上', translation: '成绩中上', x: 70 / 160, y: 40 / 200, w: 40 / 160, h: 40 / 200 },
+    { type: 'narration', text: '下', translation: '没有女朋友', x: 70 / 160, y: 90 / 200, w: 40 / 160, h: 50 / 200 },
+  ]);
+  assert.ok(plan.items.length >= 1);
+  // 无论合成一段还是各排各的，上下两块的字都不能叠在一起
+  const lines = plan.items.flatMap((item) => item.lines.map((line) => ({ ...line, font: item.font })));
+  for (let i = 0; i < lines.length; i += 1) {
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const a = lines[i];
+      const b = lines[j];
+      const gap = Math.abs(a.y - b.y);
+      const sameColumn = Math.abs(a.x - b.x) < Math.max(a.font, b.font) * 2;
+      assert.ok(!sameColumn || gap >= Math.min(a.font, b.font) * 0.95, `两行叠在一起 ${a.text}/${b.text}`);
+    }
+  }
+});
+
+test('planMangaPage 鲜艳彩色的画面大字（标题、拟声词）不擦也不画', () => {
+  const image = solidImage(200, 300, 235, 235, 235);
+  image.fill(90, 60, 94, 200, 230, 40, 120);
+  image.fill(104, 60, 108, 200, 230, 40, 120);
+  const plan = planMangaPage(image, [
+    { type: 'narration', text: '純情ギャル', translation: '纯情辣妹', x: 0.4, y: 0.18, w: 0.18, h: 0.5 },
+  ]);
+  assert.equal(plan.items.length, 0);
+  assert.ok(lumOf(plan.data, 200, 92, 100) < 150, '彩色的字被擦掉了');
+});
+
+test('planMangaPage 紫色气泡擦字后仍是紫色，不填白斑', () => {
+  const image = solidImage(160, 200, 40, 40, 40);
+  image.fill(30, 20, 130, 180, 0, 0, 0);
+  image.fill(32, 22, 128, 178, 200, 170, 230);
+  image.fill(70, 50, 80, 150, 20, 20, 20);
+  image.fill(90, 50, 100, 150, 20, 20, 20);
+  image.fill(104, 60, 107, 72, 20, 20, 20);
+  const plan = planMangaPage(image, [
+    { type: 'dialogue', text: '一回でいい', translation: '请让我做一次就好！', ...BUBBLE_BOX },
+  ]);
+  assert.equal(plan.items.length, 1);
+  const i = ((100) * 160 + 75) * 4;
+  assert.ok(plan.data[i] > 150 && plan.data[i + 2] > plan.data[i], `紫色被填白了 ${plan.data[i]},${plan.data[i + 1]},${plan.data[i + 2]}`);
+  assert.ok(lumOf(plan.data, 160, 105, 65) > 160, '振假名还在');
+});
+
+test('planMangaPage 跳过大面积没有气泡的装饰字', () => {
+  const image = solidImage(200, 300, 80, 60, 50);
+  for (let y = 20; y < 280; y += 1) {
+    for (let x = 140; x < 170; x += 1) image.set(x, y, 10, 10, 10);
+  }
+  const plan = planMangaPage(image, [
+    { type: 'narration', text: '最新刊', translation: '最新卷发售!!', x: 0.68, y: 0.05, w: 0.18, h: 0.85 },
+  ]);
+  assert.equal(plan.items.length, 0);
+  assert.ok(lumOf(plan.data, 200, 100, 150) < 100, '装饰字下的画被擦了');
+});
+
+test('planMangaPage 大气泡对白即使没认出气泡也要翻，署名窄列也要翻', () => {
+  const image = solidImage(200, 300, 200, 190, 180);
+  image.fill(110, 40, 114, 220, 20, 20, 20);
+  image.fill(124, 40, 128, 220, 20, 20, 20);
+  const dialogue = planMangaPage(image, [
+    { type: 'dialogue', text: '一回でいいから', translation: '请让我做一次就好！', x: 0.5, y: 0.1, w: 0.4, h: 0.65 },
+  ]);
+  assert.equal(dialogue.items.length, 1);
+  assert.equal(dialogue.items[0].translation, '请让我做一次就好！');
+  const wide = solidImage(600, 900, 200, 190, 180);
+  wide.fill(40, 100, 43, 300, 15, 15, 15);
+  wide.fill(48, 100, 51, 300, 15, 15, 15);
+  const credit = planMangaPage(wide, [
+    { type: 'narration', text: '原作', translation: '原作：水トみう', x: 36 / 600, y: 96 / 900, w: 20 / 600, h: 210 / 900 },
+  ]);
+  assert.equal(credit.items.length, 1);
+});
+
+test('planMangaPage 原文是大字、译文只能排得很小的画面大字保留原样', () => {
+  const image = solidImage(600, 900, 200, 190, 180);
+  // 一条 40 宽的竖排大字，原文字很大；译文太长，排下来会小得多
+  image.fill(500, 60, 506, 800, 15, 15, 15);
+  image.fill(520, 60, 526, 800, 15, 15, 15);
+  const plan = planMangaPage(image, [
+    { type: 'narration', text: '最新刊発売', translation: '最新卷发售发售日二零二六年十一月四日'.repeat(4), x: 490 / 600, y: 50 / 900, w: 45 / 600, h: 760 / 900 },
+  ]);
+  assert.equal(plan.items.length, 0);
+  assert.ok(lumOf(plan.data, 600, 502, 400) < 100, '大字被擦掉了');
+});
+
+test('planMangaPage 框里没有笔画的画面文字不画，免得糊在人物脸上', () => {
+  const image = solidImage(200, 300, 200, 190, 180);
+  const plan = planMangaPage(image, [
+    { type: 'narration', text: '原作', translation: '原作：水トみう', x: 0.3, y: 0.3, w: 0.2, h: 0.2 },
+  ]);
+  assert.equal(plan.items.length, 0);
+});
+
+test('省略号不悬挂，整行都落在气泡里', () => {
+  const area = { top: 0, bottom: 300, cx: 80, cy: 150, wide: { L: 0, R: 160 }, span: () => ({ L: 0, R: 160 }) };
+  const layout = layoutMangaText({ area, text: '平……平川同学……', minFont: 10, maxFont: 60 });
+  for (const line of layout.lines) {
+    const width = defaultMangaMeasure(line.text) * layout.font;
+    assert.ok(line.x - width / 2 >= -0.5 && line.x + width / 2 <= 160.5, `行超出范围 ${line.text}`);
+  }
+});
+
+test('阶梯形旁白框：每块文字用自己的那一块，字号够大、在框中间', () => {
+  // 右上一块（x 100-140, y 20-80），左下一块（x 60-100, y 70-140），接缝处连通
+  const image = solidImage(200, 160, 120, 120, 120);
+  image.fill(100, 20, 142, 82, 0, 0, 0);
+  image.fill(102, 22, 140, 80, 255, 255, 255);
+  image.fill(58, 70, 102, 142, 0, 0, 0);
+  image.fill(60, 72, 100, 140, 255, 255, 255);
+  image.fill(102, 72, 140, 80, 255, 255, 255);
+  // 上块两列竖排原文、下块三列
+  image.fill(114, 30, 117, 72, 20, 20, 20);
+  image.fill(124, 30, 127, 72, 20, 20, 20);
+  image.fill(66, 80, 69, 132, 20, 20, 20);
+  image.fill(76, 80, 79, 132, 20, 20, 20);
+  image.fill(86, 80, 89, 132, 20, 20, 20);
+  const rect = (x0, y0, x1, y1) => ({ x: x0 / 200, y: y0 / 160, w: (x1 - x0) / 200, h: (y1 - y0) / 160 });
+  const plan = planMangaPage(image, [
+    { type: 'narration', text: '成績は中の上', translation: '成绩中上没有女朋友', ...rect(112, 28, 130, 74) },
+    { type: 'narration', text: '本当は…', translation: '本以为会过着平凡而无变化的日子', ...rect(64, 78, 92, 134) },
+  ]);
+  assert.equal(plan.items.length, 2);
+  const upper = plan.items.find((item) => item.translation.startsWith('成绩'));
+  const lower = plan.items.find((item) => item.translation.startsWith('本以为'));
+  assert.ok(upper.font >= 9, `上块字太小 ${upper.font}`);
+  const ys = upper.lines.map((line) => line.y);
+  const mid = (Math.min(...ys) + Math.max(...ys)) / 2;
+  assert.ok(Math.abs(mid - 51) < 12, `上块没在框中间 ${mid}`);
+  const xs = upper.lines.map((line) => line.x);
+  assert.ok(Math.abs(xs[0] - 121) < 8, `上块没在框中间 ${xs[0]}`);
+  for (const line of lower.lines) assert.ok(line.x < 102, `下块的字跑到上块去了 ${line.x}`);
+});
+
 test('planMangaPage 画面上的字用四周的画补平，不铺白块，译文带反色描边', () => {
   const image = solidImage(200, 200, 0, 0, 0);
   for (let y = 0; y < 200; y += 1) {
     for (let x = 0; x < 200; x += 1) image.set(x, y, 30 + Math.round(x / 3), 30 + Math.round(x / 3), 40 + Math.round(x / 3));
   }
-  image.fill(90, 60, 110, 140, 255, 255, 255);
+  image.fill(92, 60, 96, 140, 255, 255, 255);
+  image.fill(101, 60, 105, 140, 255, 255, 255);
   const plan = planMangaPage(image, [
     { type: 'narration', text: '地上波で', translation: '地上波', x: 0.44, y: 0.29, w: 0.12, h: 0.42 },
   ]);
   assert.equal(plan.items.length, 1);
-  const center = lumOf(plan.data, 200, 100, 100);
-  assert.ok(center > 40 && center < 110, `补出来的不像四周的画 ${center}`);
+  const stroke = lumOf(plan.data, 200, 94, 100);
+  assert.ok(stroke > 40 && stroke < 110, `笔画没擦干净，补出来的不像四周的画 ${stroke}`);
+  // 只擦笔画：笔画以外的画原样保留，不整块抹平，否则会把人物挡住
+  const keptLum = lumOf(plan.data, 200, 98, 100);
+  assert.ok(Math.abs(keptLum - lumOf(image.data, 200, 98, 100)) < 1, '笔画以外的画被改了');
   assert.equal(plan.items[0].fill, '#ffffff');
   assert.equal(plan.items[0].stroke, '#111111');
 });
@@ -209,6 +362,7 @@ test('layoutMangaText 按椭圆每行的宽度断行，上下行更短，都居�
   const area = {
     top: cy - ry,
     bottom: cy + ry,
+    cx,
     cy,
     wide: { L: cx - rx, R: cx + rx },
     span(y0, y1) {
@@ -224,14 +378,17 @@ test('layoutMangaText 按椭圆每行的宽度断行，上下行更短，都居�
   assert.equal(layout.lines.map((line) => line.text).join(''), text);
   for (const line of layout.lines) {
     const span = area.span(line.y - layout.font / 2, line.y + layout.font / 2);
-    const width = defaultMangaMeasure(line.text) * layout.font;
+    // 只有行末的逗号、句号半悬挂（只占左半格）；省略号、感叹号按满格算
+    const hanging = /[，。、；：]$/.test(line.text) && line.text.length > 1;
+    const width = defaultMangaMeasure(line.text) * layout.font - (hanging ? defaultMangaMeasure('，') * 0.5 * layout.font : 0);
+    const shift = hanging ? (defaultMangaMeasure('，') * 0.5 * layout.font) / 2 : 0;
     assert.ok(span, '行落在气泡外');
     assert.ok(width <= span.R - span.L + 0.5, `行太宽 ${line.text}`);
-    assert.ok(Math.abs(line.x - cx) < 0.5, '行没有居中');
+    assert.ok(Math.abs(line.x - shift - cx) < 0.5, '行没有居中');
   }
 });
 
-test('mergeMangaRegions 把叠在一起的框合成一块', () => {
+test('mergeMangaRegions 把叠在一起或紧挨着的框合成一块', () => {
   const merged = mergeMangaRegions([
     { type: 'dialogue', text: '右', translation: '右列', x: 0.4, y: 0.2, w: 0.4, h: 0.5 },
     { type: 'dialogue', text: '左', translation: '左列', x: 0.42, y: 0.22, w: 0.36, h: 0.46 },
@@ -241,6 +398,12 @@ test('mergeMangaRegions 把叠在一起的框合成一块', () => {
   const dialogue = merged.find((region) => region.type === 'dialogue');
   assert.equal(dialogue.translation, '右列左列');
   assert.ok(dialogue.w > 0.3);
+  const stacked = mergeMangaRegions([
+    { type: 'narration', text: '上', translation: '成绩中上', x: 0.3, y: 0.2, w: 0.2, h: 0.15 },
+    { type: 'narration', text: '下', translation: '没有女朋友', x: 0.3, y: 0.36, w: 0.2, h: 0.18 },
+  ]);
+  assert.equal(stacked.length, 1);
+  assert.equal(stacked[0].translation, '成绩中上没有女朋友');
 });
 
 test('fnv1a32 符合公开测试向量', () => {
