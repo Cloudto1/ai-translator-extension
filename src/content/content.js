@@ -353,10 +353,8 @@
     .ait-gap { height: 6px; }
     .ait-manga { position: fixed; inset: 0; z-index: 2147483645; pointer-events: none; }
     .ait-manga-box {
-      position: absolute; box-sizing: border-box; overflow: hidden; pointer-events: none;
-      background: transparent; writing-mode: horizontal-tb;
-      font-family: "Yu Gothic", "Yu Gothic UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-      font-weight: 700; line-height: 1; letter-spacing: 0; padding: 0; margin: 0;
+      position: absolute; display: block; pointer-events: none;
+      background: transparent; padding: 0; margin: 0; border: 0;
     }
     code { background: var(--ait-primary-weak); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
     .ait-error { color: var(--ait-err); }
@@ -1439,9 +1437,8 @@
   /* 漫画翻译                                                          */
   /* ---------------------------------------------------------------- */
 
+  const MANGA_FONT = '"Source Han Sans SC", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Yu Gothic", sans-serif';
   let mangaLibPromise = null;
-  let layoutMangaPatch = null;
-  let mangaGlyphBox = null;
   let mangaOn = false;
   let mangaTimer = 0;
   let mangaDebounce = 0;
@@ -1459,11 +1456,7 @@
 
   function loadMangaLib() {
     if (!mangaLibPromise) {
-      mangaLibPromise = import(chrome.runtime.getURL('src/lib/manga.js')).then((lib) => {
-        layoutMangaPatch = lib.layoutMangaPatch;
-        mangaGlyphBox = lib.mangaGlyphBox;
-        return lib;
-      });
+      mangaLibPromise = import(chrome.runtime.getURL('src/lib/manga.js'));
     }
     return mangaLibPromise;
   }
@@ -1497,31 +1490,59 @@
     });
   }
 
-  function renderMangaGlyphs(node, text, layout) {
-    const chars = [...String(text || '').replace(/\s+/g, '')];
-    node.replaceChildren();
-    if (!mangaGlyphBox || !layout.cols || !layout.rows) {
-      node.textContent = chars.join('');
-      return;
+  /**
+   * 整页嵌字：在原图副本上擦字、画译文，再按块裁成贴片。
+   * 贴片都从同一张成品上裁，相互重叠时内容一致，不会把别块的原文盖回来。
+   */
+  function composeMangaPage(lib, bitmap, regions) {
+    const image = bitmap
+      .getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, bitmap.width, bitmap.height);
+    const probe = document.createElement('canvas').getContext('2d');
+    probe.font = `700 100px ${MANGA_FONT}`;
+    const widths = new Map();
+    const measure = (text) => {
+      let width = widths.get(text);
+      if (width == null) {
+        width = probe.measureText(text).width / 100;
+        widths.set(text, width);
+      }
+      return width;
+    };
+    const plan = lib.planMangaPage(image, regions, { measure });
+    if (!plan.items.length) return [];
+    const work = document.createElement('canvas');
+    work.width = plan.width;
+    work.height = plan.height;
+    const ctx = work.getContext('2d');
+    ctx.putImageData(new ImageData(plan.data, plan.width, plan.height), 0, 0);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const item of plan.items) {
+      ctx.font = `700 ${item.font}px ${MANGA_FONT}`;
+      for (const line of item.lines) {
+        ctx.strokeStyle = item.stroke;
+        ctx.lineWidth = item.strokeWidth;
+        ctx.strokeText(line.text, line.x, line.y);
+        ctx.fillStyle = item.fill;
+        ctx.fillText(line.text, line.x, line.y);
+      }
     }
-    for (let index = 0; index < chars.length; index += 1) {
-      const slot = mangaGlyphBox(layout, index);
-      const span = document.createElement('span');
-      span.textContent = chars[index];
-      span.style.position = 'absolute';
-      span.style.left = `${slot.left}px`;
-      span.style.top = `${slot.top}px`;
-      span.style.width = `${slot.width}px`;
-      span.style.height = `${slot.height}px`;
-      span.style.display = 'flex';
-      span.style.alignItems = 'center';
-      span.style.justifyContent = 'center';
-      span.style.fontSize = `${layout.font}px`;
-      span.style.lineHeight = '1';
-      span.style.whiteSpace = 'nowrap';
-      span.style.overflow = 'hidden';
-      node.appendChild(span);
-    }
+    return plan.items.map((item) => {
+      const { x0, y0, x1, y1 } = item.rect;
+      const canvas = document.createElement('canvas');
+      canvas.width = x1 - x0;
+      canvas.height = y1 - y0;
+      canvas.getContext('2d').drawImage(work, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+      return {
+        x: x0 / plan.width,
+        y: y0 / plan.height,
+        w: (x1 - x0) / plan.width,
+        h: (y1 - y0) / plan.height,
+        canvas,
+      };
+    });
   }
 
   function placeMangaBoxes() {
@@ -1536,46 +1557,10 @@
         return true;
       }
       box.node.style.display = 'block';
-      const regionW = box.region.w * rect.width;
-      const regionH = box.region.h * rect.height;
-      const layout = layoutMangaPatch
-        ? layoutMangaPatch({
-          width: regionW,
-          height: regionH,
-          text: box.region.translation,
-          tight: Boolean(box.region.tight),
-        })
-        : {
-          offsetX: 0,
-          offsetY: 0,
-          width: regionW,
-          height: regionH,
-          font: 16,
-          vertical: regionH >= regionW,
-          cols: 1,
-          rows: 1,
-          cellW: regionW,
-          cellH: regionH,
-        };
-      box.node.style.left = `${rect.left + box.region.x * rect.width + layout.offsetX}px`;
-      box.node.style.top = `${rect.top + box.region.y * rect.height + layout.offsetY}px`;
-      box.node.style.width = `${layout.width}px`;
-      box.node.style.height = `${layout.height}px`;
-      box.node.style.color = box.region.color || '#1a1a1a';
-      if (box.region.tight) {
-        box.node.style.background = box.region.background || '#ffffff';
-        box.node.style.textShadow = 'none';
-      } else {
-        const paper = box.region.background || '#ffffff';
-        box.node.style.background = 'transparent';
-        box.node.style.textShadow = `-1px 0 0 ${paper},1px 0 0 ${paper},0 -1px 0 ${paper},0 1px 0 ${paper},-1px -1px 0 ${paper},1px -1px 0 ${paper},-1px 1px 0 ${paper},1px 1px 0 ${paper}`;
-      }
-      box.node.style.writingMode = 'horizontal-tb';
-      const sig = `${layout.vertical ? 'v' : 'h'}|${layout.cols}|${layout.rows}|${layout.width.toFixed(1)}|${layout.height.toFixed(1)}|${layout.font.toFixed(1)}|${box.region.translation}`;
-      if (box.node.dataset.sig !== sig) {
-        box.node.dataset.sig = sig;
-        renderMangaGlyphs(box.node, box.region.translation, layout);
-      }
+      box.node.style.left = `${rect.left + box.patch.x * rect.width}px`;
+      box.node.style.top = `${rect.top + box.patch.y * rect.height}px`;
+      box.node.style.width = `${box.patch.w * rect.width}px`;
+      box.node.style.height = `${box.patch.h * rect.height}px`;
       return true;
     });
   }
@@ -1586,16 +1571,17 @@
       return;
     }
     const existing = mangaBoxes.filter((box) => box.el === el);
-    if (existing.length === entry.regions.length && existing.every((box) => box.key === key)) return;
+    if (existing.length === entry.patches.length && existing.every((box) => box.key === key)) return;
     clearBoxesFor(el);
     const layer = ensureMangaLayer();
-    for (const region of entry.regions) {
-      const node = document.createElement('div');
+    for (const patch of entry.patches) {
+      const node = document.createElement('canvas');
       node.className = 'ait-manga-box';
-      node.style.color = region.color || '#1a1a1a';
-      node.style.background = region.background || '#ffffff';
+      node.width = patch.canvas.width;
+      node.height = patch.canvas.height;
+      node.getContext('2d').drawImage(patch.canvas, 0, 0);
       layer.appendChild(node);
-      mangaBoxes.push({ el, region, node, key });
+      mangaBoxes.push({ el, patch, node, key });
     }
     placeMangaBoxes();
   }
@@ -1729,21 +1715,6 @@
     };
   }
 
-  async function styleRegions(lib, bitmap, regions) {
-    let image = null;
-    try {
-      image = bitmap.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, bitmap.width, bitmap.height);
-    } catch {
-      image = null;
-    }
-    const prepared = regions.map((region) => (
-      image
-        ? lib.prepareMangaRegion(image, region)
-        : { ...region, background: '#ffffff', color: '#1a1a1a', tight: false }
-    ));
-    return lib.mergeMangaRegions(prepared);
-  }
-
   function stopMangaWatch() {
     window.clearInterval(mangaTimer);
     window.clearTimeout(mangaDebounce);
@@ -1796,20 +1767,20 @@
     try {
       const result = await request.promise;
       if (!mangaOn) return;
-      const regions = await styleRegions(lib, bitmap, result?.regions || []);
-      if (!regions.length) {
-        rememberManga(key, { status: 'empty', regions: [] });
+      const patches = composeMangaPage(lib, bitmap, result?.regions || []);
+      if (!patches.length) {
+        rememberManga(key, { status: 'empty', patches: [] });
         clearBoxesFor(el);
         toast('这一页没有对白或旁白');
         return;
       }
-      const entry = { status: 'ok', regions };
+      const entry = { status: 'ok', patches };
       rememberManga(key, entry);
       paintManga(el, entry, key);
     } catch (err) {
       if (!mangaOn || err?.code === 'ABORTED') return;
       if (err?.code === 'CONTENT_REFUSED' || err?.code === 'TRUNCATED' || err?.code === 'PARSE_ERROR') {
-        rememberManga(key, { status: err.code === 'CONTENT_REFUSED' ? 'refused' : 'failed', regions: [] });
+        rememberManga(key, { status: err.code === 'CONTENT_REFUSED' ? 'refused' : 'failed', patches: [] });
         clearBoxesFor(el);
         toast(err.message || '这一页没有翻译', 'error', 6000);
         return;
