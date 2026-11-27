@@ -12,6 +12,7 @@ import {
   mangaUnits,
   defaultMangaMeasure,
   layoutMangaText,
+  layoutMangaVertical,
   mergeMangaRegions,
   fnv1a32,
   classifyMangaResult,
@@ -169,17 +170,45 @@ test('planMangaPage 擦掉气泡里的字和振假名，黑边和速度线不动
   assert.ok(lumOf(plan.data, 160, 20, 100) < 140, '气泡外的灰底被改了');
   assert.ok(item.rect.x0 >= 30 && item.rect.x1 <= 130, `贴片超出气泡 ${JSON.stringify(item.rect)}`);
   assert.equal(item.fill, '#141414');
-  assert.ok(item.lines.length >= 2, '长句应该分行');
+  // 原文框又高又窄 = 竖排，译文也竖排：从右往左一列一列，每列自上而下
+  assert.equal(item.vertical, true);
+  assert.ok(item.lines.length >= 2, '长句应该分列');
   assert.equal(item.lines.map((line) => line.text).join(''), '这个世界上没有任何人能阻止我！');
+  for (const glyph of item.glyphs) {
+    assert.ok(glyph.x - item.font / 2 >= 32 && glyph.x + item.font / 2 <= 128 + item.font * 0.5, `字超出气泡 ${glyph.ch}`);
+    assert.ok(glyph.y - item.font / 2 >= 22 && glyph.y + item.font / 2 <= 178, `字超出气泡 ${glyph.ch}`);
+  }
   for (const line of item.lines) {
-    const half = (defaultMangaMeasure(line.text) * item.font) / 2;
-    assert.ok(line.x - half >= 32 && line.x + half <= 128, `行超出气泡 ${line.text}`);
-    assert.ok(line.y - item.font / 2 >= 22 && line.y + item.font / 2 <= 178);
-    assert.ok(!/^[，。！？、…]/.test(line.text), `标点出现在行首 ${line.text}`);
+    assert.ok(!/^[，。！？、…]/.test(line.text), `标点出现在列首 ${line.text}`);
   }
   for (let i = 1; i < item.lines.length; i += 1) {
-    assert.ok(item.lines[i].y - item.lines[i - 1].y >= item.font, '行与行叠在一起');
+    assert.ok(item.lines[i - 1].x - item.lines[i].x >= item.font, '列与列叠在一起（顺序应从右往左）');
   }
+});
+
+test('layoutMangaVertical 竖排从右往左，省略号横躺，逗号靠右上，列首不是标点', () => {
+  const area = {
+    top: 10, bottom: 130, cx: 60, cy: 70, wide: { L: 10, R: 110 }, span: () => ({ L: 10, R: 110 }),
+  };
+  const layout = layoutMangaVertical({ area, text: '这是……什么，真的吗？', minFont: 9, maxFont: 30 });
+  assert.ok(layout.vertical);
+  assert.equal(layout.glyphs.map((glyph) => glyph.ch).join(''), '这是……什么，真的吗？');
+  assert.ok(layout.glyphs.filter((glyph) => glyph.ch === '…').every((glyph) => glyph.rotate), '省略号没有横躺');
+  const comma = layout.glyphs.find((glyph) => glyph.ch === '，');
+  const before = layout.glyphs[layout.glyphs.indexOf(comma) - 1];
+  assert.ok(comma.x > before.x, '逗号应该靠在格子右上');
+  for (const line of layout.lines) assert.ok(!/^[，。！？、…]/.test(line.text), `列首是标点 ${line.text}`);
+  for (let i = 1; i < layout.lines.length; i += 1) assert.ok(layout.lines[i].x < layout.lines[i - 1].x);
+  for (const glyph of layout.glyphs) assert.ok(glyph.y - layout.font / 2 >= 10 && glyph.y + layout.font / 2 <= 130);
+});
+
+test('planMangaPage 原文是横排的（框又扁又宽），译文仍横排', () => {
+  const image = solidImage(200, 120, 255, 255, 255);
+  image.fill(30, 50, 170, 54, 20, 20, 20);
+  const plan = planMangaPage(image, [
+    { type: 'dialogue', text: 'こんにちは', translation: '你好啊朋友们', x: 30 / 200, y: 44 / 120, w: 140 / 200, h: 22 / 120 },
+  ]);
+  for (const item of plan.items) assert.equal(item.vertical, false);
 });
 
 test('planMangaPage 同一只气泡里的两个框合成一块，从右往左读', () => {
@@ -200,14 +229,18 @@ test('planMangaPage 同一气泡里上下拆开的框合成一段，不叠字', 
   ]);
   assert.ok(plan.items.length >= 1);
   // 无论合成一段还是各排各的，上下两块的字都不能叠在一起
-  const lines = plan.items.flatMap((item) => item.lines.map((line) => ({ ...line, font: item.font })));
-  for (let i = 0; i < lines.length; i += 1) {
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const a = lines[i];
-      const b = lines[j];
-      const gap = Math.abs(a.y - b.y);
-      const sameColumn = Math.abs(a.x - b.x) < Math.max(a.font, b.font) * 2;
-      assert.ok(!sameColumn || gap >= Math.min(a.font, b.font) * 0.95, `两行叠在一起 ${a.text}/${b.text}`);
+  const boxes = plan.items.flatMap((item) => (item.vertical
+    ? item.glyphs.map((glyph) => ({ x0: glyph.x - item.font * 0.4, x1: glyph.x + item.font * 0.4, y0: glyph.y - item.font * 0.4, y1: glyph.y + item.font * 0.4, key: glyph.ch }))
+    : item.lines.map((line) => {
+      const half = (defaultMangaMeasure(line.text) * item.font) / 2;
+      return { x0: line.x - half, x1: line.x + half, y0: line.y - item.font * 0.4, y1: line.y + item.font * 0.4, key: line.text };
+    })));
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const overlap = Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.y1, b.y1) > Math.max(a.y0, b.y0);
+      assert.ok(!overlap, `两处字叠在一起 ${a.key}/${b.key}`);
     }
   }
 });

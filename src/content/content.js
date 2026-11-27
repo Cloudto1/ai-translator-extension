@@ -1522,11 +1522,24 @@
     for (const item of plan.items) {
       ctx.font = `700 ${item.font}px ${MANGA_FONT}`;
       if ('letterSpacing' in ctx) ctx.letterSpacing = `${item.track || 0}px`;
+      ctx.strokeStyle = item.stroke;
+      ctx.lineWidth = item.strokeWidth;
+      ctx.fillStyle = item.fill;
+      if (item.vertical) {
+        // 竖排：逐字画，省略号、破折号、括号横躺着转 90°
+        if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+        for (const glyph of item.glyphs) {
+          ctx.save();
+          ctx.translate(glyph.x, glyph.y);
+          if (glyph.rotate) ctx.rotate(Math.PI / 2);
+          ctx.strokeText(glyph.ch, 0, 0);
+          ctx.fillText(glyph.ch, 0, 0);
+          ctx.restore();
+        }
+        continue;
+      }
       for (const line of item.lines) {
-        ctx.strokeStyle = item.stroke;
-        ctx.lineWidth = item.strokeWidth;
         ctx.strokeText(line.text, line.x, line.y);
-        ctx.fillStyle = item.fill;
         ctx.fillText(line.text, line.x, line.y);
       }
     }

@@ -1309,6 +1309,140 @@ function bubbleArea(bubble, win = null, anchor = null) {
   };
 }
 
+/** 竖排时要横躺着画的符号（省略号、破折号、括号），和字号无关。 */
+const VERTICAL_ROTATE = new Set([...'…‥—～~ー（）「」『』【】《》〈〉〔〕()[]{}“”‘’']);
+/** 竖排时靠在格子右上角的标点。 */
+const VERTICAL_CORNER = new Set([...'，。、,.']);
+
+/**
+ * 竖排嵌字：原文是竖排的，译文也竖着排，从右往左一列一列，每列自上而下。
+ * 每一列能用多高，按这一列所在的位置在 area 里量（椭圆气泡里中间的列高、两边的列矮）。
+ * 返回逐字的位置 glyphs，另外 lines 是每一列的文字和中心。放不下返回 null。
+ */
+export function layoutMangaVertical({ area, text, minFont = 10, maxFont = 48 }) {
+  const chars = [...String(text || '').replace(/\s+/g, '')];
+  if (!chars.length) return null;
+  const closing = (ch) => CLOSE_PUNCT.has(ch);
+  const opening = (ch) => OPEN_PUNCT.has(ch);
+  const colRange = (x, font) => {
+    const step = Math.max(1, Math.round(font / 8));
+    const slack = font * 0.12;
+    const count = Math.max(1, Math.floor((area.bottom - area.top) / step));
+    const ok = new Array(count).fill(false);
+    for (let k = 0; k < count; k += 1) {
+      const y = area.top + k * step;
+      const span = area.span(y, y + step);
+      ok[k] = Boolean(span) && span.L <= x - font / 2 + slack && span.R >= x + font / 2 - slack;
+    }
+    let seed = -1;
+    const mid = Math.round((area.cy - area.top) / step);
+    for (let d = 0; d < count && seed < 0; d += 1) {
+      if (mid - d >= 0 && mid - d < count && ok[mid - d]) seed = mid - d;
+      else if (mid + d >= 0 && mid + d < count && ok[mid + d]) seed = mid + d;
+    }
+    if (seed < 0) return null;
+    let a = seed;
+    let b = seed;
+    while (a > 0 && ok[a - 1]) a -= 1;
+    while (b + 1 < count && ok[b + 1]) b += 1;
+    return { top: area.top + a * step, bottom: area.top + (b + 1) * step };
+  };
+  const attempt = (font) => {
+    const pitch = font * 1.06;
+    const colW = font * 1.25;
+    const maxCols = Math.max(1, Math.floor((area.wide.R - area.wide.L) / colW) + 1);
+    for (let n = 1; n <= Math.min(maxCols, chars.length); n += 1) {
+      const xs = [];
+      const ranges = [];
+      let valid = true;
+      for (let i = 0; i < n; i += 1) {
+        const x = area.cx + ((n - 1) / 2 - i) * colW;
+        const range = colRange(x, font);
+        if (!range) {
+          valid = false;
+          break;
+        }
+        xs.push(x);
+        ranges.push(range);
+      }
+      if (!valid) continue;
+      const caps = ranges.map((range) => Math.max(0, Math.floor((range.bottom - range.top - font) / pitch) + 1));
+      if (caps.some((cap) => cap < 1)) continue;
+      if (caps.reduce((sum, cap) => sum + cap, 0) < chars.length) continue;
+      // 每列字数从少往多试，找到最均匀又放得下的
+      const lowest = Math.ceil(chars.length / n);
+      for (let limit = lowest; limit <= Math.max(...caps); limit += 1) {
+        const cols = [];
+        let at = 0;
+        for (let k = 0; k < n; k += 1) {
+          const take = Math.min(caps[k], limit);
+          cols.push(chars.slice(at, at + take));
+          at += take;
+        }
+        if (at < chars.length) continue;
+        // 禁则：列首不能是收尾标点、列尾不能是开头标点，把那个字挪到一起
+        let fits = true;
+        for (let k = 0; k < n - 1 && fits; k += 1) {
+          for (let guard = 0; guard < 3; guard += 1) {
+            const next = cols[k + 1];
+            const last = cols[k][cols[k].length - 1];
+            const bad = (next.length && closing(next[0])) || (opening(last) && cols[k].length > 1);
+            if (!bad) break;
+            if (cols[k].length <= 1 || next.length + 1 > caps[k + 1]) {
+              fits = false;
+              break;
+            }
+            next.unshift(cols[k].pop());
+          }
+        }
+        if (!fits) continue;
+        const used = cols.filter((col) => col.length);
+        const offset = n - used.length;
+        const lastCol = used[used.length - 1];
+        const orphan = used.length > 1 && lastCol.length === 1 && Math.max(...used.map((col) => col.length)) >= 3;
+        return { font, pitch, xs: xs.slice(offset), ranges: ranges.slice(offset), cols: used, orphan };
+      }
+    }
+    return null;
+  };
+  let best = null;
+  let bestScore = 0;
+  let first = 0;
+  for (let font = maxFont; font >= minFont; font -= Math.max(0.5, font * 0.03)) {
+    if (first && font < first * 0.75) break;
+    const candidate = attempt(font);
+    if (!candidate) continue;
+    if (!first) first = font;
+    const value = font * (candidate.orphan ? 0.7 : 1);
+    if (value > bestScore) {
+      best = candidate;
+      bestScore = value;
+    }
+  }
+  if (!best) return null;
+  const { font, pitch, xs, ranges, cols } = best;
+  const glyphs = [];
+  const lines = [];
+  // 竖排各列从同一高度起笔，短的列在下面留空；整体按最长的一列在区域里居中
+  const tallest = font + (Math.max(...cols.map((col) => col.length)) - 1) * pitch;
+  const common = area.cy - tallest / 2;
+  cols.forEach((col, k) => {
+    const height = font + (col.length - 1) * pitch;
+    const top = Math.max(ranges[k].top, Math.min(ranges[k].bottom - height, common));
+    col.forEach((ch, j) => {
+      let x = xs[k];
+      let y = top + j * pitch + font / 2;
+      if (VERTICAL_CORNER.has(ch)) {
+        x += font * 0.5;
+        y -= font * 0.5;
+      }
+      glyphs.push({ ch, x, y, rotate: VERTICAL_ROTATE.has(ch) });
+    });
+    lines.push({ text: col.join(''), x: xs[k], y: top + height / 2 });
+  });
+  return { font, vertical: true, glyphs, lines };
+}
+
 function boxArea(rect, W, H, grow) {
   const gx = Math.round((rect.x1 - rect.x0) * grow);
   const gy = Math.round((rect.y1 - rect.y0) * grow);
@@ -1637,19 +1771,31 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
     const text = members.map((m) => m.region.text).join('');
     const translation = members.map((m) => m.region.translation).join('');
     const { minFont, maxFont } = fontRange(image, rect, text, grow);
-    const layout = layoutMangaText({ area, text: translation, measure, minFont, maxFont });
+    let layout = layoutMangaText({ area, text: translation, measure, minFont, maxFont });
+    // 原文是竖排的（框又高又窄），译文也竖排；竖着实在放不下、字会小得多时才改回横排
+    if ((rect.y1 - rect.y0) >= (rect.x1 - rect.x0) * 1.15) {
+      const vertical = layoutMangaVertical({ area, text: translation, minFont, maxFont });
+      if (vertical && (!layout || vertical.font >= layout.font * 0.65)) layout = vertical;
+    }
     if (!layout) continue;
     const strokeWidth = Math.max(1.5, layout.font * style.ratio);
     const spill = strokeWidth + 2;
-    const textRects = layout.lines.map((line) => {
-      const half = (measure(line.text) * layout.font) / 2;
-      return {
-        x0: Math.floor(line.x - half - spill),
-        y0: Math.floor(line.y - layout.font * 0.6 - spill),
-        x1: Math.ceil(line.x + half + spill),
-        y1: Math.ceil(line.y + layout.font * 0.6 + spill),
-      };
-    });
+    const textRects = layout.vertical
+      ? layout.glyphs.map((glyph) => ({
+        x0: Math.floor(glyph.x - layout.font * 0.6 - spill),
+        y0: Math.floor(glyph.y - layout.font * 0.6 - spill),
+        x1: Math.ceil(glyph.x + layout.font * 0.6 + spill),
+        y1: Math.ceil(glyph.y + layout.font * 0.6 + spill),
+      }))
+      : layout.lines.map((line) => {
+        const half = (measure(line.text) * layout.font) / 2;
+        return {
+          x0: Math.floor(line.x - half - spill),
+          y0: Math.floor(line.y - layout.font * 0.6 - spill),
+          x1: Math.ceil(line.x + half + spill),
+          y1: Math.ceil(line.y + layout.font * 0.6 + spill),
+        };
+      });
     const bound = unionRect([patch, ...textRects]);
     items.push({
       type: members[0].region.type,
@@ -1662,6 +1808,8 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       },
       font: layout.font,
       track: layout.font * MANGA_TRACK,
+      vertical: Boolean(layout.vertical),
+      glyphs: layout.glyphs || null,
       lines: layout.lines,
       fill: style.fill,
       stroke: style.stroke,
