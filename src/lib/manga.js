@@ -162,8 +162,16 @@ function pixelAt(image, x, y) {
   return { r: image.data[index], g: image.data[index + 1], b: image.data[index + 2] };
 }
 
+function luminanceOf(pixel) {
+  return 0.299 * pixel.r + 0.587 * pixel.g + 0.114 * pixel.b;
+}
+
+function chromaOf(pixel) {
+  return Math.max(pixel.r, pixel.g, pixel.b) - Math.min(pixel.r, pixel.g, pixel.b);
+}
+
 /**
- * 取文字框内侧 1 像素那一圈的中位色。样本少于 8 个时改取中心 3×3。
+ * 取文字框内部的纸色，避开气泡黑边。样本不够时再看中心。
  * image.data 是 RGBA，长度至少 width * height * 4。
  */
 export function sampleBubble(image, box) {
@@ -175,22 +183,20 @@ export function sampleBubble(image, box) {
   const x1 = Math.min(width, Math.max(x0 + 1, Math.ceil((box.x + box.w) * width)));
   const y1 = Math.min(height, Math.max(y0 + 1, Math.ceil((box.y + box.h) * height)));
   const samples = [];
-  const left = x0 + 1;
-  const right = x1 - 2;
-  const top = y0 + 1;
-  const bottom = y1 - 2;
-  if (right >= left && bottom >= top && left < width && top < height) {
-    for (let x = left; x <= right; x += 1) {
-      samples.push(pixelAt(image, x, top));
-      if (bottom !== top) samples.push(pixelAt(image, x, bottom));
-    }
-    for (let y = top + 1; y <= bottom - 1; y += 1) {
-      samples.push(pixelAt(image, left, y));
-      if (right !== left) samples.push(pixelAt(image, right, y));
+  const left = x0 + Math.max(1, Math.floor((x1 - x0) * 0.2));
+  const right = x1 - Math.max(1, Math.floor((x1 - x0) * 0.2));
+  const top = y0 + Math.max(1, Math.floor((y1 - y0) * 0.2));
+  const bottom = y1 - Math.max(1, Math.floor((y1 - y0) * 0.2));
+  if (right >= left && bottom >= top) {
+    const stepX = Math.max(1, Math.floor((right - left) / 6));
+    const stepY = Math.max(1, Math.floor((bottom - top) / 6));
+    for (let y = top; y <= bottom; y += stepY) {
+      for (let x = left; x <= right; x += stepX) {
+        if (x >= 0 && y >= 0 && x < width && y < height) samples.push(pixelAt(image, x, y));
+      }
     }
   }
   if (samples.length < 8) {
-    samples.length = 0;
     const cx = Math.min(width - 1, Math.max(0, Math.floor((x0 + x1) / 2)));
     const cy = Math.min(height - 1, Math.max(0, Math.floor((y0 + y1) / 2)));
     for (let y = cy - 1; y <= cy + 1; y += 1) {
@@ -199,48 +205,380 @@ export function sampleBubble(image, box) {
       }
     }
   }
-  return bubbleStyle(samples);
+  const paper = samples.filter((sample) => luminanceOf(sample) >= 196 && chromaOf(sample) <= 36);
+  const bright = samples.filter((sample) => luminanceOf(sample) >= 176);
+  return bubbleStyle(paper.length ? paper : bright.length ? bright : samples);
+}
+
+function boxPixels(image, box) {
+  const width = image?.width || 0;
+  const height = image?.height || 0;
+  if (!width || !height || !image?.data || !box) return null;
+  const x0 = Math.min(width - 1, Math.max(0, Math.floor(Number(box.x) * width)));
+  const y0 = Math.min(height - 1, Math.max(0, Math.floor(Number(box.y) * height)));
+  const x1 = Math.min(width, Math.max(x0 + 1, Math.ceil((Number(box.x) + Number(box.w)) * width)));
+  const y1 = Math.min(height, Math.max(y0 + 1, Math.ceil((Number(box.y) + Number(box.h)) * height)));
+  if (x1 - x0 < 8 || y1 - y0 < 8) return null;
+  return { width, height, x0, y0, x1, y1 };
 }
 
 /**
- * 译文色块只包住字。竖排靠文字框右侧排成字列，横排在框内居中。
- * width / height 是模型给出的文字框在屏幕上的像素尺寸。
+ * 把模型给的大框收成气泡里面的原文字。
+ * 只认「白纸上的一簇墨」，速度线和气泡黑边留在外面。收不准则返回 null。
  */
-export function layoutMangaPatch({ width, height, text }) {
+export function fitMangaInk(image, box) {
+  const area = boxPixels(image, box);
+  if (!area) return null;
+  const { width, height, x0, y0, x1, y1 } = area;
+  const bw = x1 - x0;
+  const bh = y1 - y0;
+  const step = bw * bh > 1500000 ? 2 : 1;
+  const cols = Math.ceil(bw / step);
+  const rows = Math.ceil(bh / step);
+  const paper = new Uint8Array(cols * rows);
+  const ink = new Uint8Array(cols * rows);
+  const at = (gx, gy) => gy * cols + gx;
+  for (let gy = 0; gy < rows; gy += 1) {
+    const y = Math.min(height - 1, y0 + gy * step);
+    for (let gx = 0; gx < cols; gx += 1) {
+      const x = Math.min(width - 1, x0 + gx * step);
+      const pixel = pixelAt(image, x, y);
+      const index = at(gx, gy);
+      const light = luminanceOf(pixel);
+      if (light >= 196 && chromaOf(pixel) <= 40) paper[index] = 1;
+      else if (light <= 96) ink[index] = 1;
+    }
+  }
+  const linked = new Uint8Array(paper);
+  for (let gy = 0; gy < rows; gy += 1) {
+    for (let gx = 0; gx < cols; gx += 1) {
+      const index = at(gx, gy);
+      if (paper[index] || ink[index]) continue;
+      if (
+        (gx > 0 && paper[index - 1]) ||
+        (gx + 1 < cols && paper[index + 1]) ||
+        (gy > 0 && paper[index - cols]) ||
+        (gy + 1 < rows && paper[index + cols])
+      ) linked[index] = 1;
+    }
+  }
+  const comp = new Int16Array(cols * rows);
+  comp.fill(-1);
+  const components = [];
+  const stack = [];
+  for (let start = 0; start < linked.length; start += 1) {
+    if (!linked[start] || comp[start] !== -1) continue;
+    const id = components.length;
+    let minX = cols;
+    let minY = rows;
+    let maxX = 0;
+    let maxY = 0;
+    let count = 0;
+    stack.push(start);
+    comp[start] = id;
+    while (stack.length) {
+      const index = stack.pop();
+      const gx = index % cols;
+      const gy = (index - gx) / cols;
+      count += 1;
+      if (gx < minX) minX = gx;
+      if (gy < minY) minY = gy;
+      if (gx > maxX) maxX = gx;
+      if (gy > maxY) maxY = gy;
+      if (gx > 0 && linked[index - 1] && comp[index - 1] === -1) {
+        comp[index - 1] = id;
+        stack.push(index - 1);
+      }
+      if (gx + 1 < cols && linked[index + 1] && comp[index + 1] === -1) {
+        comp[index + 1] = id;
+        stack.push(index + 1);
+      }
+      if (gy > 0 && linked[index - cols] && comp[index - cols] === -1) {
+        comp[index - cols] = id;
+        stack.push(index - cols);
+      }
+      if (gy + 1 < rows && linked[index + cols] && comp[index + cols] === -1) {
+        comp[index + cols] = id;
+        stack.push(index + cols);
+      }
+    }
+    components.push({ id, minX, minY, maxX, maxY, count });
+  }
+  let best = null;
+  for (const item of components) {
+    if (item.maxX - item.minX < 3 || item.maxY - item.minY < 3) continue;
+    const minX = item.minX + 1;
+    const maxX = item.maxX - 1;
+    const minY = item.minY + 1;
+    const maxY = item.maxY - 1;
+    if (maxX - minX < 2 || maxY - minY < 2) continue;
+    let interior = 0;
+    let dense = 0;
+    let inkMinX = cols;
+    let inkMinY = rows;
+    let inkMaxX = -1;
+    let inkMaxY = -1;
+    for (let gy = minY; gy <= maxY; gy += 1) {
+      for (let gx = minX; gx <= maxX; gx += 1) {
+        const index = at(gx, gy);
+        if (!ink[index]) continue;
+        let touch = false;
+        for (let dy = -1; dy <= 1 && !touch; dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const nx = gx + dx;
+            const ny = gy + dy;
+            if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+            if (comp[at(nx, ny)] === item.id) {
+              touch = true;
+              break;
+            }
+          }
+        }
+        if (!touch) continue;
+        interior += 1;
+        if (gx < inkMinX) inkMinX = gx;
+        if (gy < inkMinY) inkMinY = gy;
+        if (gx > inkMaxX) inkMaxX = gx;
+        if (gy > inkMaxY) inkMaxY = gy;
+        let neighbors = 0;
+        for (let dy = -1; dy <= 1; dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            if (!dx && !dy) continue;
+            const nx = gx + dx;
+            const ny = gy + dy;
+            if (nx < minX || ny < minY || nx > maxX || ny > maxY) continue;
+            if (ink[at(nx, ny)]) neighbors += 1;
+          }
+        }
+        if (neighbors >= 2) dense += 1;
+      }
+    }
+    if (interior < 6 || inkMaxX < 0) continue;
+    const weight = dense >= 4 ? dense : interior;
+    const span = (inkMaxX - inkMinX + 1) * (inkMaxY - inkMinY + 1);
+    const score = (weight * weight) / span;
+    if (!best || score > best.score) {
+      best = { score, inkMinX, inkMinY, inkMaxX, inkMaxY, minX, minY, maxX, maxY, id: item.id };
+    }
+  }
+  if (!best) return null;
+  // 排进气泡内部，而不是原文字那一小簇。中文是方块字，塞进窄日文列里会叠成一坨。
+  const spanX = Math.max(1, best.maxX - best.minX);
+  const spanY = Math.max(1, best.maxY - best.minY);
+  const insetX = Math.max(1, Math.round(spanX * 0.07));
+  const insetY = Math.max(1, Math.round(spanY * 0.06));
+  let left = Math.min(best.minX + insetX, best.inkMinX);
+  let top = Math.min(best.minY + insetY, best.inkMinY);
+  let right = Math.max(best.maxX - insetX, best.inkMaxX);
+  let bottom = Math.max(best.maxY - insetY, best.inkMaxY);
+  left = Math.max(left, best.minX);
+  top = Math.max(top, best.minY);
+  right = Math.min(right, best.maxX);
+  bottom = Math.min(bottom, best.maxY);
+  if (right - left < 2 || bottom - top < 2) return null;
+  const px = x0 + left * step;
+  const py = y0 + top * step;
+  const pw = Math.max(step, (right - left + 1) * step);
+  const ph = Math.max(step, (bottom - top + 1) * step);
+  const fitted = {
+    x: px / width,
+    y: py / height,
+    w: Math.min(1 - px / width, pw / width),
+    h: Math.min(1 - py / height, ph / height),
+  };
+  if (fitted.w < 0.012 || fitted.h < 0.012 || fitted.w * fitted.h > 0.42) return null;
+  const samples = [];
+  const jumpX = Math.max(1, Math.floor((best.maxX - best.minX) / 5));
+  const jumpY = Math.max(1, Math.floor((best.maxY - best.minY) / 5));
+  for (let gy = best.minY; gy <= best.maxY && samples.length < 24; gy += jumpY) {
+    for (let gx = best.minX; gx <= best.maxX && samples.length < 24; gx += jumpX) {
+      if (comp[at(gx, gy)] !== best.id) continue;
+      samples.push(pixelAt(image, Math.min(width - 1, x0 + gx * step), Math.min(height - 1, y0 + gy * step)));
+    }
+  }
+  const style = bubbleStyle(samples);
+  return { ...fitted, background: style.background, color: style.color };
+}
+
+/** 能收成原文字就用那一块，并标成 tight，外面只铺这一块。 */
+export function prepareMangaRegion(image, region) {
+  const fitted = fitMangaInk(image, region);
+  if (fitted) {
+    return {
+      ...region,
+      x: fitted.x,
+      y: fitted.y,
+      w: fitted.w,
+      h: fitted.h,
+      tight: true,
+      background: fitted.background,
+      color: fitted.color,
+    };
+  }
+  return { ...region, tight: false, ...sampleBubble(image, region) };
+}
+
+function squareGrid({ chars, boxW, boxH, vertical, pitchCap }) {
+  let best = null;
+  const maxTracks = Math.min(vertical ? 6 : 4, chars);
+  for (let tracks = 1; tracks <= maxTracks; tracks += 1) {
+    const along = Math.ceil(chars / tracks);
+    const cell = Math.min(
+      pitchCap,
+      vertical ? boxW / tracks : boxW / along,
+      vertical ? boxH / along : boxH / tracks,
+    );
+    const area = cell * cell * tracks * along;
+    if (!best || cell > best.cell + 0.01 || (Math.abs(cell - best.cell) <= 0.01 && area < best.area)) {
+      best = {
+        cell,
+        area,
+        tracks,
+        cols: vertical ? tracks : along,
+        rows: vertical ? along : tracks,
+      };
+    }
+  }
+  return best;
+}
+
+/**
+ * 竖排从右往左分列。字格是正方形，字号小于格子，避免笔画叠在一起。
+ * tight 时整块铺在气泡内部，字居中；否则只在框中央排一块。
+ */
+export function layoutMangaPatch({ width, height, text, tight = false }) {
   const boxW = Math.max(1, Number(width) || 1);
   const boxH = Math.max(1, Number(height) || 1);
   const chars = Math.max(1, [...String(text || '').replace(/\s+/g, '')].length);
-  const vertical = boxH >= boxW * 0.85;
-  if (vertical) {
-    const columnLike = boxW <= boxH * 0.45;
-    let cols = 1;
-    if (!columnLike && chars > Math.floor(boxH / 18)) {
-      cols = Math.min(3, Math.ceil(chars / Math.max(1, Math.floor(boxH / 18))));
-    }
-    const rows = Math.ceil(chars / cols);
-    const font = Math.max(13, Math.min(32, boxH / rows, boxW / cols));
-    const patchW = Math.min(boxW, Math.ceil(font * cols + 2));
+  const vertical = boxH >= boxW * 0.75;
+  const columnLike = boxW <= boxH * 0.45;
+  const useFull = tight || (vertical && columnLike);
+  const innerW = useFull ? boxW : boxW * (vertical ? 0.84 : 0.9);
+  const innerH = useFull ? boxH : boxH * (vertical ? 0.84 : 0.9);
+  const pitchCap = useFull ? Number.POSITIVE_INFINITY : Math.min(56, vertical ? boxW * 0.42 : boxH * 0.8);
+  const grid = squareGrid({ chars, boxW: innerW, boxH: innerH, vertical, pitchCap });
+  const cell = Math.max(1, grid.cell);
+  const font = cell * 0.82;
+  const gridW = cell * grid.cols;
+  const gridH = cell * grid.rows;
+  if (tight) {
     return {
-      vertical: true,
-      offsetX: boxW - patchW,
+      vertical,
+      cols: grid.cols,
+      rows: grid.rows,
+      offsetX: 0,
       offsetY: 0,
-      width: patchW,
+      width: boxW,
       height: boxH,
+      cellW: cell,
+      cellH: cell,
+      originX: (boxW - gridW) / 2,
+      originY: (boxH - gridH) / 2,
       font,
     };
   }
-  const font = Math.max(12, Math.min(22, boxH * 0.72, boxW / Math.min(chars, 16)));
-  const perLine = Math.max(1, Math.floor((boxW - 2) / font));
-  const lines = Math.ceil(chars / perLine);
-  const patchW = Math.min(boxW, Math.ceil(font * Math.min(chars, perLine) + 4));
-  const patchH = Math.min(boxH, Math.ceil(font * lines * 1.15 + 2));
+  const patchW = Math.min(boxW, gridW);
+  const patchH = Math.min(boxH, gridH);
   return {
-    vertical: false,
+    vertical,
+    cols: grid.cols,
+    rows: grid.rows,
     offsetX: (boxW - patchW) / 2,
     offsetY: (boxH - patchH) / 2,
     width: patchW,
     height: patchH,
+    cellW: cell,
+    cellH: cell,
+    originX: 0,
+    originY: 0,
     font,
+  };
+}
+
+function regionArea(region) {
+  return Math.max(0, Number(region?.w) || 0) * Math.max(0, Number(region?.h) || 0);
+}
+
+function overlapRatio(a, b) {
+  const left = Math.max(a.x, b.x);
+  const top = Math.max(a.y, b.y);
+  const right = Math.min(a.x + a.w, b.x + b.w);
+  const bottom = Math.min(a.y + a.h, b.y + b.h);
+  const area = Math.max(0, right - left) * Math.max(0, bottom - top);
+  return area / Math.max(1e-6, Math.min(regionArea(a), regionArea(b)));
+}
+
+function joinRegions(a, b) {
+  const aRight = a.x + a.w;
+  const bRight = b.x + b.w;
+  const first = aRight > bRight + 0.01 || (Math.abs(aRight - bRight) <= 0.01 && a.y <= b.y) ? a : b;
+  const second = first === a ? b : a;
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    ...first,
+    x,
+    y,
+    w: Math.max(a.x + a.w, b.x + b.w) - x,
+    h: Math.max(a.y + a.h, b.y + b.h) - y,
+    text: `${first.text}${second.text}`,
+    translation: `${first.translation}${second.translation}`,
+    tight: Boolean(a.tight || b.tight),
+    background: a.background || b.background,
+    color: a.color || b.color,
+  };
+}
+
+/** 叠在同一只气泡上的框合成一块，按从右往左阅读。 */
+export function mergeMangaRegions(regions) {
+  const items = (Array.isArray(regions) ? regions : []).filter((region) => region && region.translation);
+  const used = new Set();
+  const merged = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (used.has(i)) continue;
+    let current = items[i];
+    used.add(i);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (let j = 0; j < items.length; j += 1) {
+        if (used.has(j) || items[j].type !== current.type) continue;
+        if (overlapRatio(current, items[j]) < 0.55) continue;
+        current = joinRegions(current, items[j]);
+        used.add(j);
+        grew = true;
+      }
+    }
+    merged.push(current);
+  }
+  return merged;
+}
+
+/** 第 index 个字在补丁里的位置。竖排从右往左、从上往下。 */
+export function mangaGlyphBox(layout, index) {
+  const i = Math.max(0, Number(index) || 0);
+  const originX = Number(layout?.originX) || 0;
+  const originY = Number(layout?.originY) || 0;
+  const cellW = layout?.cellW || 0;
+  const cellH = layout?.cellH || 0;
+  if (layout?.vertical) {
+    const col = Math.floor(i / layout.rows);
+    const row = i % layout.rows;
+    const gridW = cellW * layout.cols;
+    return {
+      left: originX + gridW - (col + 1) * cellW,
+      top: originY + row * cellH,
+      width: cellW,
+      height: cellH,
+    };
+  }
+  const col = i % layout.cols;
+  const row = Math.floor(i / layout.cols);
+  return {
+    left: originX + col * cellW,
+    top: originY + row * cellH,
+    width: cellW,
+    height: cellH,
   };
 }
 

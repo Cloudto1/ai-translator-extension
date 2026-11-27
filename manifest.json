@@ -35,7 +35,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["src/lib/manga.js"],
+      "resources": ["src/lib/manga.js", "src/lib/remember.js"],
       "matches": ["<all_urls>"]
     }
   ],

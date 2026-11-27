@@ -179,7 +179,7 @@
    * 会话内翻译记忆：同一个目标语言下，重复出现的原文直接复用上次译文，不再发请求。
    * 页面里导航项、按钮文案这类重复短文本很多，命中后是零延迟。
    */
-  let watchMemory = { lang: '', map: new Map() };
+  let watchMemory = { lang: '', map: new Map(), skel: new Map() };
 
   async function getSettings(force = false) {
     if (settingsCache && !force) return settingsCache;
@@ -193,7 +193,7 @@
     if (!changes || !changes.ait_settings) return;
     settingsCache = null;
     // 语言等设置可能被改过，旧译文不再可信，整块丢弃
-    watchMemory = { lang: '', map: new Map() };
+    watchMemory = { lang: '', map: new Map(), skel: new Map() };
     getSettings(true);
   });
 
@@ -353,12 +353,11 @@
     .ait-gap { height: 6px; }
     .ait-manga { position: fixed; inset: 0; z-index: 2147483645; pointer-events: none; }
     .ait-manga-box {
-      position: absolute; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
-      text-align: center; font-family: "Yu Gothic", "Yu Gothic UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-      font-weight: 700; line-height: 1; letter-spacing: 0.04em; overflow: hidden; word-break: break-all;
-      pointer-events: none; padding: 0;
+      position: absolute; box-sizing: border-box; overflow: hidden; pointer-events: none;
+      background: transparent; writing-mode: horizontal-tb;
+      font-family: "Yu Gothic", "Yu Gothic UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+      font-weight: 700; line-height: 1; letter-spacing: 0; padding: 0; margin: 0;
     }
-    .ait-manga-box[data-vertical="1"] { writing-mode: vertical-rl; text-orientation: upright; }
     code { background: var(--ait-primary-weak); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
     .ait-error { color: var(--ait-err); }
     strong { font-weight: 700; }
@@ -672,12 +671,31 @@
     pageState.watchThrottled = false;
   }
 
+  let rememberLib = null;
+  let rememberPromise = null;
+  function loadRememberLib() {
+    if (!rememberPromise) {
+      rememberPromise = import(chrome.runtime.getURL('src/lib/remember.js')).then((lib) => {
+        rememberLib = lib;
+        return lib;
+      });
+    }
+    return rememberPromise;
+  }
+
   function rememberedTranslation(text) {
     const key = String(text || '').trim();
     if (!key) return '';
-    const hit = watchMemory.map.get(key);
-    if (!hit || String(hit).trim() === key) return '';
-    return hit;
+    const exact = watchMemory.map.get(key);
+    if (exact && String(exact).trim() !== key) return exact;
+    if (!rememberLib || !watchMemory.skel) return '';
+    const skel = rememberLib.numberSkeleton(key);
+    if (!skel || skel === key) return '';
+    const template = watchMemory.skel.get(skel);
+    if (!template) return '';
+    const adapted = rememberLib.adaptRemembered(template, key);
+    if (!adapted || adapted.trim() === key) return '';
+    return adapted;
   }
 
   /** 把一条已记住的译文写回文本节点。返回是否写上了。 */
@@ -734,14 +752,22 @@
         const target = m.target;
         if (!target || target.nodeType !== 3 || !target.parentElement) continue;
         const raw = target.nodeValue || '';
+        const current = String(raw).trim();
         const stored = pageState.originals.get(target);
-        // 同一节点被页面改回原文：立刻写回，不要等下一轮补译
-        if (stored != null && String(raw).trim() === String(stored).trim()) {
-          writeRemembered(target, raw);
+        if (stored != null) {
+          const storedText = String(stored).trim();
+          const own = rememberedTranslation(storedText);
+          // 这是我们刚写回去的译文，别当成页面又改了一遍
+          if (own && current === String(own).trim()) continue;
+          if (current === storedText || rememberedTranslation(current)) {
+            if (current !== storedText) pageState.originals.set(target, raw);
+            writeRemembered(target, raw);
+            continue;
+          }
+          pageState.originals.delete(target);
+          pageState.watchRoots.add(target.parentElement);
           continue;
         }
-        // 我们自己的写入会把节点登记进 originals，据此排除，避免自我触发成死循环
-        if (pageState.originals.has(target)) continue;
         if (writeRemembered(target, raw)) continue;
         pageState.watchRoots.add(target.parentElement);
       } else if (m.type === 'childList') {
@@ -782,12 +808,15 @@
   function rememberTranslations(lang, sources, translations) {
     const resolved = String(lang || '');
     if (!resolved || !Array.isArray(translations)) return;
-    if (watchMemory.lang !== resolved) watchMemory = { lang: resolved, map: new Map() };
+    if (watchMemory.lang !== resolved) watchMemory = { lang: resolved, map: new Map(), skel: new Map() };
+    if (!watchMemory.skel) watchMemory.skel = new Map();
     sources.forEach((src, i) => {
       const dst = translations[i];
       if (dst && String(dst).trim() && String(dst).trim() !== String(src).trim()) {
         watchMemory.map.delete(src); // 先删再写：Map 保序，重复出现的文案会被挪到最新
         watchMemory.map.set(src, dst);
+        const skel = rememberLib ? rememberLib.numberSkeleton(src) : '';
+        if (skel) watchMemory.skel.set(skel, dst);
       }
     });
     // 长时间浏览（尤其 SPA）会不断积累不同文案，不设上限就是缓慢泄漏；淘汰最久未用的
@@ -912,15 +941,32 @@
     }
   }
 
+  function liveEntries(source, entries) {
+    const live = (entries || []).filter((entry) => entry.node?.isConnected && entry.node.parentNode);
+    if (live.length) return live;
+    const found = [];
+    const body = document.body;
+    if (!body) return found;
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node && found.length < 12) {
+      const parent = node.parentElement;
+      if (parent && !parent.closest(SKIP_SELECTOR) && (node.nodeValue || '').trim() === source) {
+        found.push({ node, raw: node.nodeValue });
+      }
+      node = walker.nextNode();
+    }
+    return found;
+  }
+
   function applyTranslations(textMap, translations, mode) {
     let index = 0;
     let translated = 0;
     for (const [source, entries] of textMap) {
       const target = translations[index++] ?? '';
       const usable = Boolean(target && target.trim() && target.trim() !== source.trim());
-      for (const entry of entries) {
+      for (const entry of liveEntries(source, entries)) {
         const node = entry.node;
-        if (!node.isConnected || !node.parentNode) continue;
         // 不论是否真的有译文都登记：模型把某条原样返回时也要标记为已处理，
         // 否则它每轮都会被当成新内容重新收集、反复发起请求
         if (!pageState.originals.has(node)) pageState.originals.set(node, entry.raw);
@@ -1395,6 +1441,7 @@
 
   let mangaLibPromise = null;
   let layoutMangaPatch = null;
+  let mangaGlyphBox = null;
   let mangaOn = false;
   let mangaTimer = 0;
   let mangaDebounce = 0;
@@ -1414,6 +1461,7 @@
     if (!mangaLibPromise) {
       mangaLibPromise = import(chrome.runtime.getURL('src/lib/manga.js')).then((lib) => {
         layoutMangaPatch = lib.layoutMangaPatch;
+        mangaGlyphBox = lib.mangaGlyphBox;
         return lib;
       });
     }
@@ -1449,6 +1497,33 @@
     });
   }
 
+  function renderMangaGlyphs(node, text, layout) {
+    const chars = [...String(text || '').replace(/\s+/g, '')];
+    node.replaceChildren();
+    if (!mangaGlyphBox || !layout.cols || !layout.rows) {
+      node.textContent = chars.join('');
+      return;
+    }
+    for (let index = 0; index < chars.length; index += 1) {
+      const slot = mangaGlyphBox(layout, index);
+      const span = document.createElement('span');
+      span.textContent = chars[index];
+      span.style.position = 'absolute';
+      span.style.left = `${slot.left}px`;
+      span.style.top = `${slot.top}px`;
+      span.style.width = `${slot.width}px`;
+      span.style.height = `${slot.height}px`;
+      span.style.display = 'flex';
+      span.style.alignItems = 'center';
+      span.style.justifyContent = 'center';
+      span.style.fontSize = `${layout.font}px`;
+      span.style.lineHeight = '1';
+      span.style.whiteSpace = 'nowrap';
+      span.style.overflow = 'hidden';
+      node.appendChild(span);
+    }
+  }
+
   function placeMangaBoxes() {
     mangaBoxes = mangaBoxes.filter((box) => {
       if (!box.el.isConnected) {
@@ -1460,18 +1535,47 @@
         box.node.style.display = 'none';
         return true;
       }
-      box.node.style.display = 'flex';
+      box.node.style.display = 'block';
       const regionW = box.region.w * rect.width;
       const regionH = box.region.h * rect.height;
       const layout = layoutMangaPatch
-        ? layoutMangaPatch({ width: regionW, height: regionH, text: box.node.textContent })
-        : { offsetX: 0, offsetY: 0, width: regionW, height: regionH, font: 16, vertical: regionH >= regionW };
+        ? layoutMangaPatch({
+          width: regionW,
+          height: regionH,
+          text: box.region.translation,
+          tight: Boolean(box.region.tight),
+        })
+        : {
+          offsetX: 0,
+          offsetY: 0,
+          width: regionW,
+          height: regionH,
+          font: 16,
+          vertical: regionH >= regionW,
+          cols: 1,
+          rows: 1,
+          cellW: regionW,
+          cellH: regionH,
+        };
       box.node.style.left = `${rect.left + box.region.x * rect.width + layout.offsetX}px`;
       box.node.style.top = `${rect.top + box.region.y * rect.height + layout.offsetY}px`;
       box.node.style.width = `${layout.width}px`;
       box.node.style.height = `${layout.height}px`;
-      box.node.style.fontSize = `${layout.font}px`;
-      box.node.dataset.vertical = layout.vertical ? '1' : '0';
+      box.node.style.color = box.region.color || '#1a1a1a';
+      if (box.region.tight) {
+        box.node.style.background = box.region.background || '#ffffff';
+        box.node.style.textShadow = 'none';
+      } else {
+        const paper = box.region.background || '#ffffff';
+        box.node.style.background = 'transparent';
+        box.node.style.textShadow = `-1px 0 0 ${paper},1px 0 0 ${paper},0 -1px 0 ${paper},0 1px 0 ${paper},-1px -1px 0 ${paper},1px -1px 0 ${paper},-1px 1px 0 ${paper},1px 1px 0 ${paper}`;
+      }
+      box.node.style.writingMode = 'horizontal-tb';
+      const sig = `${layout.vertical ? 'v' : 'h'}|${layout.cols}|${layout.rows}|${layout.width.toFixed(1)}|${layout.height.toFixed(1)}|${layout.font.toFixed(1)}|${box.region.translation}`;
+      if (box.node.dataset.sig !== sig) {
+        box.node.dataset.sig = sig;
+        renderMangaGlyphs(box.node, box.region.translation, layout);
+      }
       return true;
     });
   }
@@ -1488,9 +1592,8 @@
     for (const region of entry.regions) {
       const node = document.createElement('div');
       node.className = 'ait-manga-box';
-      node.textContent = region.translation;
-      node.style.background = region.background || '#ffffff';
       node.style.color = region.color || '#1a1a1a';
+      node.style.background = region.background || '#ffffff';
       layer.appendChild(node);
       mangaBoxes.push({ el, region, node, key });
     }
@@ -1633,10 +1736,12 @@
     } catch {
       image = null;
     }
-    return regions.map((region) => ({
-      ...region,
-      ...(image ? lib.sampleBubble(image, region) : { background: '#ffffff', color: '#1a1a1a' }),
-    }));
+    const prepared = regions.map((region) => (
+      image
+        ? lib.prepareMangaRegion(image, region)
+        : { ...region, background: '#ffffff', color: '#1a1a1a', tight: false }
+    ));
+    return lib.mergeMangaRegions(prepared);
   }
 
   function stopMangaWatch() {
@@ -1932,7 +2037,7 @@
     }
     // 后台清空了持久缓存，进程内记忆也一并丢掉，否则页面里还会复用旧译文
     if (type === MSG.CACHE_CLEARED) {
-      watchMemory = { lang: '', map: new Map() };
+      watchMemory = { lang: '', map: new Map(), skel: new Map() };
       sendResponse({ ok: true });
       return true;
     }
@@ -1978,5 +2083,5 @@
     return undefined;
   });
 
-  await getSettings();
+  await Promise.all([getSettings(), loadRememberLib()]);
 })();

@@ -8,7 +8,11 @@ import {
   expandBox,
   bubbleStyle,
   sampleBubble,
+  fitMangaInk,
+  prepareMangaRegion,
   layoutMangaPatch,
+  mergeMangaRegions,
+  mangaGlyphBox,
   fnv1a32,
   classifyMangaResult,
   mangaCacheSuffix,
@@ -78,19 +82,147 @@ test('bubbleStyle 按亮度选字色，sampleBubble 取到白底', () => {
   assert.equal(style.color, '#1a1a1a');
 });
 
-test('layoutMangaPatch 竖排只占字列，宽气泡右侧留白', () => {
-  const patch = layoutMangaPatch({ width: 420, height: 640, text: '请让我做一次就好' });
-  assert.equal(patch.vertical, true);
-  assert.ok(patch.width < 80, `色块太宽 ${patch.width}`);
-  assert.ok(patch.offsetX > 300, `竖排应靠右，offsetX=${patch.offsetX}`);
-  assert.equal(patch.height, 640);
+function solidImage(width, height, r, g, b) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+    data[i + 3] = 255;
+  }
+  return {
+    data,
+    width,
+    height,
+    set(x, y, pr, pg, pb) {
+      if (x < 0 || y < 0 || x >= width || y >= height) return;
+      const index = (y * width + x) * 4;
+      data[index] = pr;
+      data[index + 1] = pg;
+      data[index + 2] = pb;
+    },
+  };
+}
+
+test('sampleBubble 不把速度线的紫色当成纸色', () => {
+  const image = solidImage(40, 40, 220, 180, 240);
+  for (let y = 10; y < 30; y += 1) {
+    for (let x = 10; x < 30; x += 1) image.set(x, y, 255, 255, 255);
+  }
+  const style = sampleBubble(image, { x: 0, y: 0, w: 1, h: 1 });
+  assert.equal(style.background, '#ffffff');
+  assert.equal(style.color, '#1a1a1a');
 });
 
-test('layoutMangaPatch 窄字列铺满该列，扁框横排且不超出原框', () => {
+test('fitMangaInk 只框住气泡里的字，不带上速度线和黑边', () => {
+  const image = solidImage(100, 120, 252, 250, 248);
+  for (let y = 0; y < 120; y += 1) {
+    image.set(2, y, 0, 0, 0);
+    image.set(5, y, 0, 0, 0);
+  }
+  for (let y = 14; y <= 106; y += 1) {
+    image.set(18, y, 0, 0, 0);
+    image.set(19, y, 0, 0, 0);
+    image.set(81, y, 0, 0, 0);
+    image.set(82, y, 0, 0, 0);
+  }
+  for (let x = 18; x <= 82; x += 1) {
+    image.set(x, 14, 0, 0, 0);
+    image.set(x, 15, 0, 0, 0);
+    image.set(x, 105, 0, 0, 0);
+    image.set(x, 106, 0, 0, 0);
+  }
+  for (let y = 34; y <= 82; y += 1) {
+    for (let x = 34; x <= 44; x += 1) image.set(x, y, 20, 20, 20);
+    for (let x = 52; x <= 64; x += 1) image.set(x, y, 20, 20, 20);
+  }
+  const fitted = fitMangaInk(image, { x: 0, y: 0, w: 1, h: 1 });
+  assert.ok(fitted, '应该找到气泡里的字');
+  assert.equal(fitted.background, '#fcfaf8');
+  assert.ok(fitted.x > 0.2, `左边不该含速度线 ${fitted.x}`);
+  assert.ok(fitted.x + fitted.w < 0.85, `右边不该含气泡外 ${fitted.x + fitted.w}`);
+  assert.ok(fitted.w > 0.4 && fitted.w < 0.72, `应该用上气泡内部的宽度 ${fitted.w}`);
+  assert.ok(fitted.h > 0.45 && fitted.h < 0.85, `应该用上气泡内部的高度 ${fitted.h}`);
+  assert.ok(fitted.x < 0.36 && fitted.x + fitted.w > 0.6, `没盖住文字 ${fitted.x},${fitted.w}`);
+  const region = prepareMangaRegion(image, {
+    type: 'dialogue',
+    text: 'あ',
+    translation: '啊',
+    x: 0,
+    y: 0,
+    w: 1,
+    h: 1,
+  });
+  assert.equal(region.tight, true);
+  assert.ok(region.w > 0.4 && region.w < 0.72);
+});
+
+test('layoutMangaPatch 竖排按气泡分列并居中，不铺出文字框', () => {
+  const patch = layoutMangaPatch({ width: 220, height: 280, text: '这个世界上没有任何人能阻止我' });
+  assert.equal(patch.vertical, true);
+  assert.ok(patch.width > 80 && patch.width <= 220, `列宽不像气泡里的字：${patch.width}`);
+  assert.ok(patch.height <= 280);
+  assert.ok(patch.offsetX >= 0 && patch.offsetX + patch.width <= 220.1);
+  assert.ok(patch.offsetY >= 0 && patch.offsetY + patch.height <= 280.1);
+  assert.ok(Math.abs(patch.offsetX - (220 - patch.width) / 2) < 1);
+});
+
+test('layoutMangaPatch 松散大框不铺满，收紧后的文字框整块盖住', () => {
+  const loose = layoutMangaPatch({ width: 500, height: 800, text: '让我一次就好请' });
+  assert.ok(loose.width < 320, `松散框仍然铺太宽 ${loose.width}`);
+  assert.ok(loose.height < 500, `松散框仍然铺太高 ${loose.height}`);
+  assert.ok(loose.offsetX > 40);
+  const tight = layoutMangaPatch({ width: 120, height: 180, text: '你好世界今天', tight: true });
+  assert.equal(tight.offsetX, 0);
+  assert.equal(tight.offsetY, 0);
+  assert.equal(tight.width, 120);
+  assert.equal(tight.height, 180);
+  assert.equal(tight.vertical, true);
+  const first = mangaGlyphBox(tight, 0);
+  const nextColumn = mangaGlyphBox(tight, tight.rows);
+  assert.ok(Math.abs(first.left + first.width - tight.width) < 0.01);
+  assert.equal(first.top, 0);
+  assert.ok(nextColumn.left < first.left);
+  assert.ok(Math.abs(tight.cellW - tight.cellH) < 0.01);
+  assert.ok(tight.font < tight.cellW);
+  const below = mangaGlyphBox(tight, 1);
+  assert.ok(below.top >= first.top + first.height - 0.5);
+});
+
+test('layoutMangaPatch 长句按方格分列，相邻的字不重叠', () => {
+  const patch = layoutMangaPatch({
+    width: 160,
+    height: 280,
+    text: '成绩中上没有女朋友平本以及会过着平凡日子',
+    tight: true,
+  });
+  assert.equal(patch.vertical, true);
+  assert.ok(patch.cols >= 2, `长句应该分列 ${patch.cols}`);
+  assert.ok(Math.abs(patch.cellW - patch.cellH) < 0.01);
+  assert.ok(patch.font <= patch.cellW * 0.86 && patch.font >= patch.cellW * 0.7);
+  const first = mangaGlyphBox(patch, 0);
+  const second = mangaGlyphBox(patch, 1);
+  assert.ok(second.top >= first.top + first.height - 0.5);
+  assert.ok(first.left >= -0.5 && first.left + first.width <= patch.width + 0.5);
+});
+
+test('mergeMangaRegions 把叠在同一气泡上的框合成一块', () => {
+  const merged = mergeMangaRegions([
+    { type: 'dialogue', text: '右', translation: '右列', x: 0.4, y: 0.2, w: 0.4, h: 0.5, tight: true, background: '#ffffff', color: '#1a1a1a' },
+    { type: 'dialogue', text: '左', translation: '左列', x: 0.42, y: 0.22, w: 0.36, h: 0.46, tight: true, background: '#ffffff', color: '#1a1a1a' },
+    { type: 'narration', text: '旁白', translation: '旁白', x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+  ]);
+  assert.equal(merged.length, 2);
+  const dialogue = merged.find((region) => region.type === 'dialogue');
+  assert.equal(dialogue.translation, '右列左列');
+  assert.ok(dialogue.w > 0.3);
+});
+
+test('layoutMangaPatch 窄字列用更大的字，扁框横排且不超出原框', () => {
   const column = layoutMangaPatch({ width: 36, height: 220, text: '平川同学' });
   assert.equal(column.vertical, true);
   assert.ok(column.width <= 36);
-  assert.ok(column.offsetX < 8);
+  assert.ok(column.font > 24 && column.font < column.cellW);
   const line = layoutMangaPatch({ width: 280, height: 36, text: '原作说明' });
   assert.equal(line.vertical, false);
   assert.ok(line.height <= 36);
