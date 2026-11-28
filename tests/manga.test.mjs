@@ -14,6 +14,8 @@ import {
   layoutMangaText,
   layoutMangaVertical,
   mergeMangaRegions,
+  chooseSfxAnchor,
+  claimBalloonSfx,
   fnv1a32,
   classifyMangaResult,
   mangaCacheSuffix,
@@ -84,6 +86,8 @@ test('buildMangaMessages 要求拟声词译成目标语言并给一句解读', (
   assert.match(system, /sfx/);
   assert.match(system, /note/);
   assert.match(system, /onomatopoeia/);
+  assert.match(system, /every vertical column/i);
+  assert.match(system, /name label/i);
 });
 
 test('parseMangaRegions 读代码围栏，丢掉缺译文和画面外的框，并扩 2%', () => {
@@ -215,6 +219,26 @@ test('planMangaPage 擦掉气泡里的字和振假名，黑边和速度线不动
   for (let i = 1; i < item.lines.length; i += 1) {
     assert.ok(item.lines[i - 1].x - item.lines[i].x >= item.font, '列与列叠在一起（顺序应从右往左）');
   }
+});
+
+test('方框里的竖排各列从同一条顶线排起', () => {
+  const wide = { L: 20, R: 160 };
+  const area = {
+    top: 10, bottom: 220, cx: 90, cy: 115, wide, flat: true, span: () => wide,
+  };
+  const layout = layoutMangaVertical({
+    area,
+    text: '这样啊在这个世界里被用眼光看待的是男人所以才会有点退缩吧',
+    minFont: 12,
+    maxFont: 22,
+  });
+  assert.ok(layout.vertical);
+  assert.ok(layout.lines.length >= 2);
+  const tops = layout.lines.map((line) => {
+    const column = layout.glyphs.filter((glyph) => Math.abs(glyph.x - line.x) < 0.5 && !'，。、'.includes(glyph.ch));
+    return Math.min(...column.map((glyph) => glyph.y));
+  });
+  assert.ok(Math.max(...tops) - Math.min(...tops) < 1.5, `列首高低不一 ${tops.join(',')}`);
 });
 
 test('layoutMangaVertical 竖排从右往左，省略号横躺，逗号靠右上，列首不是标点', () => {
@@ -471,6 +495,265 @@ test('mergeMangaRegions 把叠在一起或紧挨着的框合成一块', () => {
   ]);
   assert.equal(stacked.length, 1);
   assert.equal(stacked[0].translation, '成绩中上没有女朋友');
+  const balloons = mergeMangaRegions([
+    { type: 'dialogue', text: '上', translation: '刚阳！', x: 0.2, y: 0.2, w: 0.25, h: 0.18 },
+    { type: 'dialogue', text: '下', translation: '也不能让其他人受害', x: 0.2, y: 0.4, w: 0.25, h: 0.2 },
+  ]);
+  assert.equal(balloons.length, 2);
+});
+
+test('细脖子连着的两只对白气泡按句子拆开，不再排成一段', () => {
+  const image = solidImage(160, 220, 120, 120, 120);
+  image.fill(48, 16, 112, 72, 0, 0, 0);
+  image.fill(70, 64, 90, 94, 0, 0, 0);
+  image.fill(36, 84, 124, 200, 0, 0, 0);
+  image.fill(50, 18, 110, 68, 255, 255, 255);
+  image.fill(74, 62, 86, 96, 255, 255, 255);
+  image.fill(40, 90, 120, 198, 255, 255, 255);
+  image.fill(70, 36, 74, 58, 15, 15, 15);
+  image.fill(70, 110, 74, 170, 15, 15, 15);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue',
+    text: '剛陽！その後は先生に報告した方がいい。それに他の人を被害に遭わせるわけにもいかない。',
+    translation: '刚阳！之后最好向老师报告一下。也不能让其他人受害。',
+    x: 30 / 160,
+    y: 12 / 220,
+    w: 100 / 160,
+    h: 192 / 220,
+  }]);
+  assert.equal(plan.items.length, 2, plan.items.map((item) => item.translation).join(' | '));
+  const upper = plan.items.find((item) => item.translation.includes('刚阳'));
+  const lower = plan.items.find((item) => item.translation.includes('受害'));
+  assert.ok(upper && lower);
+  const topOf = (item) => Math.min(...(item.vertical ? item.glyphs : item.lines).map((spot) => spot.y));
+  assert.ok(topOf(upper) < topOf(lower), '短句应该在上面那只气泡');
+});
+
+test('对白在白框里时，译文排进白框，框外的网点不动', () => {
+  const image = solidImage(220, 180, 200, 200, 200);
+  for (let y = 8; y < 170; y += 4) {
+    for (let x = 8; x < 210; x += 4) image.set(x, y, 120, 120, 120);
+  }
+  image.fill(130, 24, 200, 156, 0, 0, 0);
+  image.fill(133, 27, 197, 153, 255, 255, 255);
+  for (let i = 0; i < 6; i += 1) image.fill(158, 40 + i * 16, 170, 52 + i * 16, 15, 15, 15);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue',
+    text: '質問攻めにもあったし',
+    translation: '还被连番追问了',
+    x: 16 / 220,
+    y: 12 / 180,
+    w: 190 / 220,
+    h: 156 / 180,
+  }]);
+  assert.equal(plan.items.length, 1);
+  const [item] = plan.items;
+  const spots = item.glyphs || item.lines;
+  for (const spot of spots) {
+    assert.ok(spot.x > 133 && spot.x < 197, `译文不在白框里 ${spot.x}`);
+    assert.ok(spot.y > 27 && spot.y < 153, `译文不在白框里 ${spot.y}`);
+  }
+  assert.ok(lumOf(plan.data, 220, 164, 46) > 200, '白框里的原字还在');
+  assert.ok(Math.abs(lumOf(plan.data, 220, 40, 40) - lumOf(image.data, 220, 40, 40)) < 3, '白框外的网点被擦了');
+});
+
+test('模型框住气泡黑边时，里面的竖列仍竖排，拟声词胶囊不能坐进白框', () => {
+  const image = solidImage(480, 520, 140, 140, 140);
+  image.fill(80, 80, 400, 420, 0, 0, 0);
+  image.fill(86, 86, 394, 414, 255, 255, 255);
+  image.fill(200, 120, 214, 360, 15, 15, 15);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue',
+    text: 'その後は先生に報告した方がいい',
+    translation: '刚阳！之后最好还是向老师报告一下。而且也不能让其他人再受害了。',
+    x: 80 / 480,
+    y: 80 / 520,
+    w: 320 / 480,
+    h: 340 / 520,
+  }]);
+  assert.equal(plan.items.length, 1);
+  const [item] = plan.items;
+  assert.equal(item.vertical, true);
+  assert.ok(item.lines[0].text.startsWith('刚阳'), item.lines.map((line) => line.text).join('|'));
+  const xs = item.glyphs.map((glyph) => glyph.x);
+  assert.ok(Math.max(...xs) - Math.min(...xs) < 150, `竖列被铺成横排 ${Math.max(...xs) - Math.min(...xs)}`);
+  for (const glyph of item.glyphs) {
+    assert.ok(glyph.x > 86 && glyph.x < 394, `字出了白框 ${glyph.ch} ${glyph.x}`);
+    assert.ok(glyph.y > 86 && glyph.y < 414, `字出了白框 ${glyph.ch} ${glyph.y}`);
+  }
+  // 贴片要盖住整只白框，胶囊才不会坐进框顶的空白
+  assert.ok(item.rect.y0 <= 90 && item.rect.x0 <= 90, `贴片没盖住白框 ${JSON.stringify(item.rect)}`);
+  const place = chooseSfxAnchor({
+    sfx: { left: 120, top: 96, right: 168, bottom: 118 },
+    tagW: 64,
+    tagH: 22,
+    obstacles: [{ left: item.rect.x0, top: item.rect.y0, right: item.rect.x1, bottom: item.rect.y1 }],
+    bounds: { left: 0, top: 0, right: 480, bottom: 520 },
+  });
+  if (!place.hidden) {
+    const box = { left: place.left, top: place.top, right: place.left + 64, bottom: place.top + 22 };
+    const hits = box.left < 394 && box.right > 86 && box.top < 414 && box.bottom > 86;
+    assert.equal(hits, false, `拟声词胶囊坐进了白框 ${JSON.stringify(place)}`);
+  }
+});
+
+test('框偏到空白处时，译文补到同一列字上，旁边另一只气泡不动', () => {
+  const image = solidImage(360, 200, 140, 140, 140);
+  image.fill(16, 16, 180, 184, 0, 0, 0);
+  image.fill(20, 20, 176, 180, 255, 255, 255);
+  image.fill(40, 40, 52, 150, 15, 15, 15);
+  image.fill(120, 40, 132, 150, 15, 15, 15);
+  image.fill(230, 16, 340, 184, 0, 0, 0);
+  image.fill(234, 20, 336, 180, 255, 255, 255);
+  image.fill(270, 40, 282, 150, 15, 15, 15);
+  const plan = planMangaPage(image, [
+    {
+      type: 'dialogue',
+      text: '報告しておいた方がいいよ',
+      translation: '向老师报告一下',
+      x: 116 / 360,
+      y: 36 / 200,
+      w: 24 / 360,
+      h: 120 / 200,
+    },
+    {
+      type: 'dialogue',
+      text: '他に被害者が出てもいけないし',
+      translation: '不能再害人',
+      x: 36 / 360,
+      y: 18 / 200,
+      w: 22 / 360,
+      h: 14 / 200,
+    },
+  ]);
+  assert.ok(lumOf(plan.data, 360, 46, 80) > 200, '偏框那一列的原字还在');
+  assert.ok(lumOf(plan.data, 360, 126, 80) > 200, '右列的原字还在');
+  assert.ok(lumOf(plan.data, 360, 276, 80) < 80, '另一只气泡的字被擦了');
+  const text = plan.items.map((item) => item.translation).join('');
+  assert.ok(text.includes('不能再害人'), text);
+  assert.ok(text.includes('向老师报告一下'), text);
+});
+
+test('气泡里的字被标成拟声词时仍然嵌进去', () => {
+  const image = solidImage(180, 160, 140, 140, 140);
+  image.fill(30, 20, 150, 140, 0, 0, 0);
+  image.fill(34, 24, 146, 136, 255, 255, 255);
+  image.fill(80, 40, 92, 110, 15, 15, 15);
+  const sfx = {
+    type: 'sfx',
+    text: '平川くん!?',
+    translation: '平川同学!?',
+    x: 76 / 180,
+    y: 36 / 160,
+    w: 20 / 180,
+    h: 80 / 160,
+  };
+  const claimed = claimBalloonSfx(image, [], [sfx]);
+  assert.equal(claimed.sfx.length, 0);
+  assert.equal(claimed.regions[0].type, 'dialogue');
+  const plan = planMangaPage(image, claimed.regions);
+  assert.equal(plan.items.length, 1);
+  assert.ok(lumOf(plan.data, 180, 86, 70) > 200, '气泡里的原字还在');
+  const outside = {
+    type: 'sfx', text: 'ドン', translation: '咚', x: 4 / 180, y: 4 / 160, w: 16 / 180, h: 20 / 160,
+  };
+  const kept = claimBalloonSfx(image, [], [outside]);
+  assert.equal(kept.sfx.length, 1);
+  assert.equal(kept.regions.length, 0);
+});
+
+test('模型把整格都框进来时，译文仍留在字上，旁边的色块不被涂白', () => {
+  const image = solidImage(220, 200, 150, 150, 150);
+  for (let y = 16; y < 180; y += 4) {
+    for (let x = 16; x < 200; x += 4) image.fill(x, y, x + 1, y + 1, 90, 90, 90);
+  }
+  image.fill(24, 40, 78, 110, 170, 170, 170);
+  for (let i = 0; i < 6; i += 1) image.fill(150, 36 + i * 18, 162, 50 + i * 18, 15, 15, 15);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue',
+    text: '質問攻めにもあったし',
+    translation: '也被追问了',
+    x: 12 / 220,
+    y: 16 / 200,
+    w: 190 / 220,
+    h: 170 / 200,
+  }]);
+  assert.equal(plan.items.length, 1);
+  for (const glyph of plan.items[0].glyphs || plan.items[0].lines) {
+    assert.ok(glyph.x > 130 && glyph.x < 180, `译文离开了字列 ${glyph.x}`);
+  }
+  assert.ok(Math.abs(lumOf(plan.data, 220, 40, 70) - 170) < 8, '字旁边的色块被涂白了');
+  assert.ok(Math.abs(lumOf(plan.data, 220, 20, 20) - lumOf(image.data, 220, 20, 20)) < 3, '远处的网点被改了');
+});
+
+test('气泡里的译文排在正中，框外的字列也擦掉', () => {
+  const image = solidImage(520, 400, 140, 140, 140);
+  image.fill(40, 20, 320, 200, 0, 0, 0);
+  image.fill(46, 26, 314, 194, 255, 255, 255);
+  image.fill(232, 50, 236, 170, 15, 15, 15);
+  image.fill(266, 50, 270, 170, 15, 15, 15);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue',
+    text: 'されたら',
+    translation: '啊就像了那群色色的事情之后',
+    x: 226 / 520,
+    y: 46 / 400,
+    w: 22 / 520,
+    h: 128 / 400,
+  }]);
+  assert.equal(plan.items.length, 1);
+  assert.ok(lumOf(plan.data, 520, 234, 90) > 200, '框住的那列还在');
+  assert.ok(lumOf(plan.data, 520, 268, 90) > 200, '旁边那列原文还在');
+  const spots = plan.items[0].glyphs || plan.items[0].lines;
+  const midX = spots.reduce((sum, spot) => sum + spot.x, 0) / spots.length;
+  assert.ok(Math.abs(midX - 180) < 36, `译文不在气泡中间 ${midX}`);
+  for (const spot of spots) {
+    assert.ok(spot.x > 46 && spot.x < 314, `字不在白框里 ${spot.x}`);
+    assert.ok(spot.y > 26 && spot.y < 194, `字冒出白框 ${spot.ch || spot.text} ${spot.y}`);
+  }
+});
+
+test('译文再挤也不能小于页面短边的四十二分之一', () => {
+  const image = solidImage(840, 1100, 150, 150, 150);
+  image.fill(80, 80, 150, 200, 20, 20, 20);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue',
+    text: 'あ',
+    translation: '这句话如果为了塞进小框而缩小，就会小到看不清',
+    x: 70 / 840,
+    y: 70 / 1100,
+    w: 90 / 840,
+    h: 140 / 1100,
+  }]);
+  const floor = Math.max(14, Math.round(840 / 42));
+  assert.ok(plan.items.length >= 1);
+  for (const item of plan.items) {
+    assert.ok(item.font >= floor - 0.5, `字号太小 ${item.font}，下限 ${floor}`);
+  }
+});
+
+test('拟声词标注四边都会挡住译文时就藏起来', () => {
+  const text = { left: 0, top: 30, right: 200, bottom: 120 };
+  const placed = chooseSfxAnchor({
+    sfx: { left: 70, top: 40, right: 110, bottom: 70 },
+    tagW: 80,
+    tagH: 24,
+    obstacles: [text],
+    bounds: { left: 0, top: 0, right: 200, bottom: 160 },
+  });
+  if (!placed.hidden) {
+    const box = { left: placed.left, top: placed.top, right: placed.left + 80, bottom: placed.top + 24 };
+    const hits = box.left < text.right && box.right > text.left && box.top < text.bottom && box.bottom > text.top;
+    assert.equal(hits, false);
+  }
+  const covered = chooseSfxAnchor({
+    sfx: { left: 40, top: 40, right: 80, bottom: 70 },
+    tagW: 90,
+    tagH: 30,
+    obstacles: [{ left: 0, top: 0, right: 160, bottom: 140 }],
+    bounds: { left: 0, top: 0, right: 160, bottom: 140 },
+  });
+  assert.equal(covered.hidden, true);
 });
 
 test('fnv1a32 符合公开测试向量', () => {

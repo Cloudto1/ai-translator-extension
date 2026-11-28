@@ -709,9 +709,9 @@ function eachBlob(w, h, member, visit) {
 function eraseInBubble(out, image, bubble, rects) {
   const { width: W, height: H, data } = image;
   const { w, h, comp, interior } = bubble;
-  // 振假名常在主字旁一截外，搜索范围要盖住
+  // 只在文字框外再找几像素（振假名）。按整框的一半去找，会把网点、脸补成一块白。
   const near = rects.map((rect) => {
-    const m = Math.round(Math.min(rect.x1 - rect.x0, rect.y1 - rect.y0) * 0.55) + 6;
+    const m = Math.min(10, Math.max(4, Math.round(Math.min(rect.x1 - rect.x0, rect.y1 - rect.y0) * 0.2)));
     return {
       x0: rect.x0 - m - bubble.x0,
       y0: rect.y0 - m - bubble.y0,
@@ -724,9 +724,16 @@ function eraseInBubble(out, image, bubble, rects) {
     for (let i = 0; i < pixels.length; i += 1) keep[pixels[i]] = 1;
   };
   eachBlob(w, h, (p) => interior[p] && !comp[p], (box, pixels) => {
-    const huge = box.maxX - box.minX + 1 > w * 0.85 && box.maxY - box.minY + 1 > h * 0.85;
+    const bw = box.maxX - box.minX + 1;
+    const bh = box.maxY - box.minY + 1;
+    const huge = bw > w * 0.85 && bh > h * 0.85;
+    // 比文字框还大的一团是网点或画面，不是字
+    const oversized = rects.every((rect) => bw * bh > (rect.x1 - rect.x0) * (rect.y1 - rect.y0) * 1.6);
     const close = near.some((n) => box.minX < n.x1 && box.maxX >= n.x0 && box.minY < n.y1 && box.maxY >= n.y0);
-    if (!huge && close) mark(pixels);
+    // 气泡内部、不贴外沿的字，不管模型框有没有罩住，都擦掉。否则译文居中之后，旁边还会留着原文。
+    const inset = box.minX > 2 && box.maxX < w - 3 && box.minY > 2 && box.maxY < h - 3;
+    const dot = Math.max(bw, bh) < 7;
+    if (!huge && !dot && (close || (inset && !oversized) || (inset && bh > bw))) mark(pixels);
   });
   // 紧贴黑边的那列字，和黑边之间的白缝可能在找气泡时被收掉了，字就不算「被纸围住」。
   // 整团落在文字框附近、又不碰气泡外沿的深色笔画，也当成字擦掉。
@@ -1214,6 +1221,35 @@ export function layoutMangaText({ area, text, measure = defaultMangaMeasure, min
  * 每块文字只用自己的那一块）；anchor 是这块文字的中心，每行取包含它的那一段，
  * 整个范围只取从锚点往上下连续的行。
  */
+/** 整块译文挪进气泡里，避免开头的字冒到白框外面。 */
+function seatInside(area, layout) {
+  const spots = layout.vertical ? layout.glyphs : layout.lines;
+  if (!spots?.length) return layout;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const spot of spots) {
+    minX = Math.min(minX, spot.x);
+    maxX = Math.max(maxX, spot.x);
+    minY = Math.min(minY, spot.y);
+    maxY = Math.max(maxY, spot.y);
+  }
+  let dx = 0;
+  let dy = 0;
+  if (minX < area.wide.L) dx = area.wide.L - minX;
+  else if (maxX > area.wide.R) dx = area.wide.R - maxX;
+  if (minY < area.top) dy = area.top - minY;
+  else if (maxY > area.bottom) dy = area.bottom - maxY;
+  if (!dx && !dy) return layout;
+  const move = (spot) => ({ ...spot, x: spot.x + dx, y: spot.y + dy });
+  return {
+    ...layout,
+    glyphs: layout.glyphs ? layout.glyphs.map(move) : layout.glyphs,
+    lines: layout.lines.map(move),
+  };
+}
+
 function bubbleArea(bubble, win = null, anchor = null) {
   const { w, h, interior, x0, y0 } = bubble;
   const lx0 = win ? clampInt(Math.floor(win.L - x0), 0, w - 1) : 0;
@@ -1435,10 +1471,18 @@ export function layoutMangaVertical({ area, text, minFont = 10, maxFont = 48 }) 
   const { font, pitch, xs, ranges, cols } = best;
   const glyphs = [];
   const lines = [];
-  // 每列各自绕区域的竖向中线居中（椭圆、花生形的气泡里，各列能用的高度不一样）
+  // 方框里左右边界不随高度变，各列从顶线排齐。椭圆气泡仍绕竖向中线居中
+  const probeTop = area.span(area.top + 1, area.top + 2);
+  const probeBot = area.span(Math.max(area.top + 2, area.bottom - 3), area.bottom - 1);
+  const flat = Boolean(area.flat) || (
+    probeTop && probeBot
+    && Math.abs(probeTop.L - probeBot.L) < 2
+    && Math.abs(probeTop.R - probeBot.R) < 2
+  );
   cols.forEach((col, k) => {
     const height = font + (col.length - 1) * pitch;
-    const top = Math.max(ranges[k].top, Math.min(ranges[k].bottom - height, area.cy - height / 2));
+    const centered = Math.max(ranges[k].top, Math.min(ranges[k].bottom - height, area.cy - height / 2));
+    const top = flat ? ranges[k].top : centered;
     col.forEach((ch, j) => {
       let x = xs[k];
       let y = top + j * pitch + font / 2;
@@ -1461,7 +1505,8 @@ function boxArea(rect, W, H, grow) {
   const y0 = Math.max(0, rect.y0 - gy);
   const y1 = Math.min(H, rect.y1 + gy);
   const wide = { L: x0, R: x1 };
-  return { top: y0, bottom: y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, wide, span: () => wide };
+  // flat：左右边界不随高度变，是方框。竖排时各列从同一条顶线排起，避免长短不一显得歪
+  return { top: y0, bottom: y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, wide, flat: true, span: () => wide };
 }
 
 /** 原文一个字大约多大：不超过一行（一列）的宽度。译文最多放大 grow 倍。 */
@@ -1471,7 +1516,8 @@ function fontRange(image, rect, text, grow) {
   const rh = rect.y1 - rect.y0;
   const glyph = Math.min(Math.sqrt((rw * rh) / chars), Math.min(rw, rh)) * 0.9;
   const short = Math.min(image.width, image.height);
-  const minFont = Math.max(9, Math.round(short / 90));
+  // 再小一号，嵌在页面上看着就是一粒芝麻。框装不下也不许低于这条线。
+  const minFont = Math.max(14, Math.round(short / 42));
   const maxFont = Math.max(minFont, Math.min(Math.round(glyph * grow), Math.round(short * 0.12)));
   return { minFont, maxFont };
 }
@@ -1554,6 +1600,90 @@ function clipArea(area, rect) {
       const l = Math.max(span.L, L);
       const r = Math.min(span.R, R);
       return r > l ? { L: l, R: r } : null;
+    },
+  };
+}
+
+/** 两只气泡连着一条细脖子时，返回脖子的位置和上半截面积占比。尖角、尾巴不算。 */
+function bubbleNeck(bubble) {
+  const { w, h, interior, y0 } = bubble;
+  const width = new Int32Array(h);
+  const prefix = new Int32Array(h + 1);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (interior[y * w + x]) width[y] += 1;
+    }
+    prefix[y + 1] = prefix[y] + width[y];
+  }
+  if (prefix[h] < 40) return null;
+  let maxW = 0;
+  for (let y = 0; y < h; y += 1) if (width[y] > maxW) maxW = width[y];
+  let best = null;
+  let y = 0;
+  while (y < h) {
+    if (width[y] <= 0 || width[y] > maxW * 0.45) {
+      y += 1;
+      continue;
+    }
+    const start = y;
+    let band = 0;
+    while (y < h && width[y] > 0 && width[y] <= maxW * 0.45) {
+      if (width[y] > band) band = width[y];
+      y += 1;
+    }
+    const end = y;
+    if (end - start < 2) continue;
+    const aboveFrom = Math.max(0, start - 10);
+    const belowTo = Math.min(h, end + 10);
+    if (start - aboveFrom < 6 || belowTo - end < 6) continue;
+    const wa = (prefix[start] - prefix[aboveFrom]) / (start - aboveFrom);
+    const wb = (prefix[belowTo] - prefix[end]) / (belowTo - end);
+    const wide = Math.min(wa, wb);
+    if (wide < 10 || band > wide * 0.45) continue;
+    const share = prefix[start] / prefix[h];
+    if (share < 0.18 || share > 0.82) continue;
+    if (!best || band < best.band) best = { y: y0 + Math.floor((start + end) / 2), share, band };
+  }
+  return best;
+}
+
+/** 按句号、叹号切开，选和上下两截面积最接近的那一刀。对不上就不拆。 */
+function splitBubbleText(text, topShare) {
+  const parts = String(text).split(/(?<=[。！？!?])/u).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const total = [...String(text).replace(/\s+/g, '')].length;
+  if (total < 4) return null;
+  let acc = '';
+  let best = null;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    acc += parts[i];
+    const ratio = [...acc.replace(/\s+/g, '')].length / total;
+    const score = Math.abs(ratio - topShare);
+    if (!best || score < best.score) best = { score, top: acc, bottom: parts.slice(i + 1).join('') };
+  }
+  if (!best || best.score > 0.28) return null;
+  if ([...best.top].length < 2 || [...best.bottom].length < 2) return null;
+  return best;
+}
+
+function sliceArea(area, top, bottom) {
+  const y0 = Math.max(area.top, top);
+  const y1 = Math.min(area.bottom, bottom);
+  const mid = (y0 + y1) / 2;
+  const band = area.span(mid - 1, mid + 1) || area.wide;
+  return {
+    top: y0,
+    bottom: y1,
+    cy: mid,
+    cx: (band.L + band.R) / 2,
+    wide: band,
+    span(ya, yb) {
+      if (ya < y0 - 0.5 || yb > y1 + 0.5) return null;
+      const span = area.span(ya, yb);
+      if (!span) return null;
+      const L = Math.max(span.L, band.L);
+      const R = Math.min(span.R, band.R);
+      return R > L ? { L, R } : null;
     },
   };
 }
@@ -1679,10 +1809,336 @@ function isDecorativeRegion(type, rect, W, H) {
 }
 
 /**
+ * 模型的框经常把整格都圈进来。文字是框里那些中等大小、挤在一起的笔画，
+ * 网点是散开的小点，脸和色块是占了大半框的一团。排字和擦字都只用文字那一团的外接矩形。
+ */
+function tightTextRect(image, rect) {
+  const { width: W, height: H, data } = image;
+  const x0 = Math.max(0, rect.x0);
+  const y0 = Math.max(0, rect.y0);
+  const x1 = Math.min(W, rect.x1);
+  const y1 = Math.min(H, rect.y1);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w < 12 || h < 12) return rect;
+  const lum = new Float32Array(w * h);
+  const edge = [];
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const value = lumAt(data, ((y0 + y) * W + x0 + x) * 4);
+      lum[y * w + x] = value;
+      if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) edge.push(value);
+    }
+  }
+  if (!edge.length) return rect;
+  const outer = median(edge);
+  const inset = Math.max(3, Math.round(Math.min(w, h) * 0.05));
+  const thick = 2;
+  const ix0 = Math.min(inset, Math.floor((w - thick) / 2));
+  const iy0 = Math.min(inset, Math.floor((h - thick) / 2));
+  const ix1 = w - ix0;
+  const iy1 = h - iy0;
+  const innerVals = [];
+  for (let y = iy0; y < iy1; y += 2) {
+    for (let t = 0; t < thick; t += 1) {
+      innerVals.push(lum[y * w + ix0 + t]);
+      innerVals.push(lum[y * w + ix1 - 1 - t]);
+    }
+  }
+  for (let x = ix0; x < ix1; x += 2) {
+    for (let t = 0; t < thick; t += 1) {
+      innerVals.push(lum[(iy0 + t) * w + x]);
+      innerVals.push(lum[(iy1 - 1 - t) * w + x]);
+    }
+  }
+  const inner = innerVals.length ? median(innerVals) : outer;
+  // 外圈常常是气泡黑边。边和里面差一截时，按里面的纸认字，黑边不是底色。
+  const paper = Math.abs(outer - inner) > 40 ? inner : outer;
+  const gather = (dark, level) => {
+    const found = [];
+    eachBlob(w, h, (p) => (dark ? lum[p] < level - 40 : lum[p] > level + 40), (box, pixels) => {
+      const bw = box.maxX - box.minX + 1;
+      const bh = box.maxY - box.minY + 1;
+    if (bw < 2 || bh < 2 || pixels.length < 12) return;
+    // 又高又窄的是竖排的一列字，不能因为占了框的两成就丢掉。又宽又大的才是色块、黑边。
+    if (bw * bh > w * h * 0.22 && (bw > bh * 0.5 || bw * bh > w * h * 0.55)) return;
+      found.push({
+        x0: box.minX,
+        y0: box.minY,
+        x1: box.maxX + 1,
+        y1: box.maxY + 1,
+        n: pixels.length,
+      });
+    });
+    return found;
+  };
+  let parts = gather(paper >= 100, paper);
+  if (parts.length < 1) parts = gather(paper < 100, paper >= 100 ? 30 : 225);
+  if (parts.length < 1) return rect;
+  parts.sort((a, b) => b.n - a.n);
+  const parent = parts.map((_, index) => index);
+  const find = (i) => {
+    let root = i;
+    while (parent[root] !== root) root = parent[root];
+    parent[i] = root;
+    return root;
+  };
+  const near = (a, b) => {
+    const gapX = Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1);
+    const gapY = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1);
+    const reach = Math.max(8, Math.min(a.x1 - a.x0, a.y1 - a.y0, b.x1 - b.x0, b.y1 - b.y0));
+    return gapX <= reach && gapY <= reach;
+  };
+  for (let i = 0; i < parts.length; i += 1) {
+    for (let j = i + 1; j < parts.length; j += 1) {
+      if (near(parts[i], parts[j])) parent[find(i)] = find(j);
+    }
+  }
+  const groups = new Map();
+  for (let i = 0; i < parts.length; i += 1) {
+    const root = find(i);
+    const group = groups.get(root) || { n: 0, x0: parts[i].x0, y0: parts[i].y0, x1: parts[i].x1, y1: parts[i].y1 };
+    group.n += parts[i].n;
+    group.x0 = Math.min(group.x0, parts[i].x0);
+    group.y0 = Math.min(group.y0, parts[i].y0);
+    group.x1 = Math.max(group.x1, parts[i].x1);
+    group.y1 = Math.max(group.y1, parts[i].y1);
+    groups.set(root, group);
+  }
+  let best = null;
+  for (const group of groups.values()) {
+    const gw = group.x1 - group.x0;
+    const gh = group.y1 - group.y0;
+    // 沿边围满整框的是气泡黑边，不是字
+    if (gw * gh > w * h * 0.85) continue;
+    if (!best || group.n > best.n) best = group;
+  }
+  if (!best) return rect;
+  const pad = 3;
+  const tight = {
+    x0: Math.max(0, x0 + best.x0 - pad),
+    y0: Math.max(0, y0 + best.y0 - pad),
+    x1: Math.min(W, x0 + best.x1 + pad),
+    y1: Math.min(H, y0 + best.y1 + pad),
+  };
+  const full = w * h;
+  const area = (tight.x1 - tight.x0) * (tight.y1 - tight.y0);
+  if (area < 16 || area > full * 0.85) return rect;
+  return tight;
+}
+
+/**
+ * 跟具体哪部漫画无关的规则：
+ * 1. 排字和擦字只用笔画挤在一起的那一块，不用模型画大的整格。框偏了的，把同一列字补全。
+ * 2. 擦字不超出文字框外几像素，比文字框还大的一团不擦。
+ * 3. 拟声词标注宁可藏起来，也不能压住已经嵌上的译文，也不能坐进对白白框。
+ * 4. 字列又高又窄就是竖排。外框是气泡黑边时按框里的纸认字，不要把竖列铺成横排。
+ * 5. 译文不能小到看不清。字号至少是页面短边的 1/42，并且不低于 14，框太小也不许再缩小。
+ * 6. 译文排在气泡正中。气泡里的原字都擦掉，不留在译文旁边。
+ *
  * 整页嵌字方案：先在整页副本上擦字，再给每块算横排的行。
  * 返回擦好的像素 data 和每块要画的行；画字和裁贴片由内容脚本做。
  * measure(text) 返回字号为 1 时的宽度。
  */
+/**
+ * 模型常把一句竖排只框住右半边，或把后半句的框标到空白处。
+ * 按列把字补回各自的框：和框在水平方向对齐的整列算这一句；空框则吸到最近那一列。
+ * 没有框认领的字列不动，避免把模型没译的句子擦掉。
+ */
+function coverVerticalColumns(image, regions) {
+  const list = regions.filter(Boolean);
+  if (!list.length) return [];
+  const rects = list.map((region) => pixelRect(image, region));
+  const columns = [];
+  const remember = (col) => {
+    const ixOf = (other) => Math.min(other.x1, col.x1) - Math.max(other.x0, col.x0);
+    const same = columns.findIndex((other) => ixOf(other) > Math.min(other.x1 - other.x0, col.x1 - col.x0) * 0.5
+      && Math.min(other.y1, col.y1) > Math.max(other.y0, col.y0));
+    if (same < 0) {
+      columns.push(col);
+      return;
+    }
+    const prev = columns[same];
+    if ((col.y1 - col.y0) > (prev.y1 - prev.y0)) columns[same] = col;
+  };
+  rects.forEach((rect) => {
+    findTextColumns(image, rect).forEach(remember);
+  });
+  const owner = columns.map(() => -1);
+  const scoreOf = (rect, col) => {
+    const ix = Math.min(rect.x1, col.x1) - Math.max(rect.x0, col.x0);
+    const iy = Math.min(rect.y1, col.y1) - Math.max(rect.y0, col.y0);
+    return ix > 0 && iy > 0 ? ix * iy : 0;
+  };
+  rects.forEach((rect, index) => {
+    columns.forEach((col, k) => {
+      const score = scoreOf(rect, col);
+      if (score < (col.x1 - col.x0) * (col.y1 - col.y0) * 0.2) return;
+      if (owner[k] < 0 || score > scoreOf(rects[owner[k]], col)) owner[k] = index;
+    });
+  });
+  list.forEach((region, index) => {
+    if (owner.includes(index)) return;
+    const rect = rects[index];
+    const inset = {
+      x0: rect.x0 + 2,
+      y0: rect.y0 + 3,
+      x1: rect.x1 - 2,
+      y1: Math.max(rect.y0 + 4, rect.y1 - 2),
+    };
+    // 框里只有气泡黑边、没有字：多半标到了空白上，接到正下方那一列
+    if (inkFraction(image, inset.x1 > inset.x0 ? inset : rect) >= 0.04) return;
+    let best = -1;
+    columns.forEach((col, k) => {
+      if (owner[k] >= 0) return;
+      const ix = Math.min(rect.x1, col.x1) - Math.max(rect.x0, col.x0);
+      const minW = Math.min(rect.x1 - rect.x0, col.x1 - col.x0);
+      const gapY = Math.max(rect.y0, col.y0) - Math.min(rect.y1, col.y1);
+      const aligned = ix >= minW * 0.4 && gapY <= Math.max(12, (col.y1 - col.y0) * 0.3);
+      if (!aligned) return;
+      if (best < 0 || gapY < (Math.max(rect.y0, columns[best].y0) - Math.min(rect.y1, columns[best].y1))) best = k;
+    });
+    if (best >= 0) owner[best] = index;
+  });
+  return list.map((region, index) => {
+    const owned = columns.filter((_, k) => owner[k] === index);
+    const rect = rects[index];
+    if (!owned.length) return { region, raw: rect };
+    const inset = {
+      x0: rect.x0 + 2,
+      y0: rect.y0 + 3,
+      x1: rect.x1 - 2,
+      y1: Math.max(rect.y0 + 4, rect.y1 - 2),
+    };
+    const sparse = inkFraction(image, inset.x1 > inset.x0 ? inset : rect) < 0.04;
+    const seed = sparse ? owned : [rect, ...owned];
+    return { region, raw: unionRect(seed) };
+  });
+}
+
+/** 窗口里堆成竖列的笔画。横排的字、网点、比字列宽得多的一块都不算。 */
+function findTextColumns(image, rect) {
+  const { width: W, height: H, data } = image;
+  const rw = rect.x1 - rect.x0;
+  const rh = Math.max(8, rect.y1 - rect.y0);
+  const mx = Math.max(36, Math.round(rh * 0.8));
+  const my = Math.max(28, Math.round(rh * 0.45));
+  const x0 = Math.max(0, rect.x0 - mx);
+  const y0 = Math.max(0, rect.y0 - my);
+  const x1 = Math.min(W, rect.x1 + mx);
+  const y1 = Math.min(H, rect.y1 + my);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w < 4 || h < 4) return [];
+  const lum = new Float32Array(w * h);
+  const samples = [];
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const v = lumAt(data, ((y0 + y) * W + x0 + x) * 4);
+      lum[y * w + x] = v;
+      if ((x + y) % 4 === 0) samples.push(v);
+    }
+  }
+  const med = median(samples);
+  const dark = med >= 100;
+  const parts = [];
+  eachBlob(w, h, (p) => (dark ? lum[p] < med - 40 : lum[p] > med + 40), (box, pixels) => {
+    const bw = box.maxX - box.minX + 1;
+    const bh = box.maxY - box.minY + 1;
+    if (pixels.length < 10 || bw > rh * 0.7 || bh > rh * 1.4) return;
+    parts.push({
+      x0: box.minX + x0,
+      y0: box.minY + y0,
+      x1: box.maxX + 1 + x0,
+      y1: box.maxY + 1 + y0,
+    });
+  });
+  const parent = parts.map((_, i) => i);
+  const find = (i) => {
+    let root = i;
+    while (parent[root] !== root) root = parent[root];
+    parent[i] = root;
+    return root;
+  };
+  for (let i = 0; i < parts.length; i += 1) {
+    for (let j = i + 1; j < parts.length; j += 1) {
+      const a = parts[i];
+      const b = parts[j];
+      const gapX = Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1);
+      const gapY = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1);
+      if (gapX <= 4 && gapY <= 8) parent[find(i)] = find(j);
+    }
+  }
+  const groups = new Map();
+  parts.forEach((part, i) => {
+    const root = find(i);
+    const group = groups.get(root) || { ...part };
+    group.x0 = Math.min(group.x0, part.x0);
+    group.y0 = Math.min(group.y0, part.y0);
+    group.x1 = Math.max(group.x1, part.x1);
+    group.y1 = Math.max(group.y1, part.y1);
+    groups.set(root, group);
+  });
+  const columns = [];
+  for (const group of groups.values()) {
+    const bw = group.x1 - group.x0;
+    const bh = group.y1 - group.y0;
+    if (bh < 18 || bh < bw * 1.4 || bw > bh * 0.55) continue;
+    columns.push(group);
+  }
+  return columns;
+}
+
+function inkFraction(image, rect) {
+  const { width: W, data } = image;
+  let ink = 0;
+  let seen = 0;
+  for (let y = rect.y0; y < rect.y1; y += 2) {
+    for (let x = rect.x0; x < rect.x1; x += 2) {
+      seen += 1;
+      if (lumAt(data, (y * W + x) * 4) < 90) ink += 1;
+    }
+  }
+  return seen ? ink / seen : 0;
+}
+
+/**
+ * 气泡里的字就算被标成拟声词，也要嵌进去。真正的拟声词画在气泡外面。
+ */
+export function claimBalloonSfx(image, regions, sfx) {
+  const kept = [];
+  const extra = [];
+  for (const item of sfx || []) {
+    if (!item?.translation) {
+      kept.push(item);
+      continue;
+    }
+    const rect = pixelRect(image, item);
+    const bubble = findMangaBubble(image, rect);
+    const cx = Math.round((rect.x0 + rect.x1) / 2) - (bubble ? bubble.x0 : 0);
+    const cy = Math.round((rect.y0 + rect.y1) / 2) - (bubble ? bubble.y0 : 0);
+    const inside = Boolean(
+      bubble
+      && cx >= 0 && cy >= 0 && cx < bubble.w && cy < bubble.h
+      && bubble.interior[cy * bubble.w + cx],
+    );
+    if (!inside) {
+      kept.push(item);
+      continue;
+    }
+    extra.push({
+      type: 'dialogue',
+      text: item.text,
+      translation: item.translation,
+      x: item.x,
+      y: item.y,
+      w: item.w,
+      h: item.h,
+    });
+  }
+  return { regions: [...(regions || []), ...extra], sfx: kept };
+}
+
 export function planMangaPage(image, regions, { measure: baseMeasure = defaultMangaMeasure } = {}) {
   const W = image.width;
   const H = image.height;
@@ -1690,15 +2146,22 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
   const measure = (text) => baseMeasure(text) + MANGA_TRACK * [...String(text || '')].length;
   const out = new Uint8ClampedArray(image.data);
   const groups = [];
-  for (const region of mergeMangaRegions(regions)) {
-    const rect = pixelRect(image, region);
-    let bubble = findMangaBubble(image, rect);
+  for (const { region, raw } of coverVerticalColumns(image, mergeMangaRegions(regions))) {
+    const rect = tightTextRect(image, raw);
+    // 字列把框填满时，框里没有纸，四周扩几像素才能看到包着它的气泡
+    const probe = {
+      x0: Math.max(0, rect.x0 - 6),
+      y0: Math.max(0, rect.y0 - 6),
+      x1: Math.min(W, rect.x1 + 6),
+      y1: Math.min(H, rect.y1 + 6),
+    };
+    let bubble = findMangaBubble(image, probe);
     // 旁白认出的「气泡」里围着彩色的东西（封面白底里的头发和标题字、脸上的五官），
     // 那不是旁白框，当作画面上的字处理
     if (bubble && region.type !== 'dialogue' && inkColorShare(image, bubble) > 0.3) bubble = null;
     const owner = bubble && groups.find((group) => group.bubble && sameBubble(group.bubble, bubble));
-    if (owner) owner.members.push({ region, rect });
-    else groups.push({ bubble, members: [{ region, rect }] });
+    if (owner) owner.members.push({ region, rect, raw });
+    else groups.push({ bubble, members: [{ region, rect, raw }] });
   }
   const blocks = [];
   for (const group of groups) {
@@ -1720,7 +2183,8 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
         const text = members.map((m) => m.region.text).join('');
         const { minFont, maxFont } = fontRange(image, rect, text, 1.1);
         const tryLayout = layoutMangaText({ area: freeArea, text: translation, measure, minFont, maxFont });
-        const glyph = Math.min(Math.sqrt(((rect.x1 - rect.x0) * (rect.y1 - rect.y0)) / Math.max(1, chars)), Math.min(rect.x1 - rect.x0, rect.y1 - rect.y0));
+        const source = members[0].raw || rect;
+        const glyph = Math.min(Math.sqrt(((source.x1 - source.x0) * (source.y1 - source.y0)) / Math.max(1, chars)), Math.min(source.x1 - source.x0, source.y1 - source.y0));
         const bigLettering = glyph > Math.min(W, H) * 0.04;
         if (!tryLayout || (bigLettering && tryLayout.font < glyph * 0.5)) continue;
       }
@@ -1738,7 +2202,9 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       continue;
     }
     const bubble = group.bubble;
-    eraseInBubble(out, image, bubble, members.map((m) => m.rect));
+    const neck = members[0].region.type === 'dialogue' ? bubbleNeck(bubble) : null;
+    // 认出白框就排进白框。模型框常把旁边的网点一起圈进来，按那个框排字会落到框外，网点也擦不干净。
+    eraseInBubble(out, image, bubble, members.flatMap((m) => (m.raw ? [m.rect, m.raw] : [m.rect])));
     const whole = bubbleArea(bubble);
     const light = 0.299 * bubble.paper.r + 0.587 * bubble.paper.g + 0.114 * bubble.paper.b;
     const style = { fill: light > 140 ? '#141414' : '#ffffff', stroke: toHex(bubble.paper), ratio: 0.1 };
@@ -1756,6 +2222,22 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       })
     ));
     if (!disjoint) {
+      const translation = members.map((m) => m.region.translation).join('');
+      const split = neck && splitBubbleText(translation, neck.share);
+      if (split) {
+        const rect = unionRect(members.map((m) => m.rect));
+        const piece = (text, area) => ({
+          members: [{ region: { ...members[0].region, text, translation: text } }],
+          rect,
+          grow: 1.7,
+          area,
+          patch,
+          style,
+        });
+        blocks.push(piece(split.top, sliceArea(whole, bubble.y0, neck.y)));
+        blocks.push(piece(split.bottom, sliceArea(whole, neck.y, bubble.y1)));
+        continue;
+      }
       blocks.push({
         members,
         rect: unionRect(members.map((m) => m.rect)),
@@ -1782,12 +2264,14 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
     const translation = members.map((m) => m.region.translation).join('');
     const { minFont, maxFont } = fontRange(image, rect, text, grow);
     let layout = layoutMangaText({ area, text: translation, measure, minFont, maxFont });
-    // 原文是竖排的（框又高又窄），译文也竖排；竖着实在放不下、字会小得多时才改回横排
+    // 原文是竖排的（字列又高又窄），译文也竖排。横排在宽气泡里字号更大，
+    // 但会把一列字铺成几行，白框上方空出来，拟声词胶囊就坐进去。
     if ((rect.y1 - rect.y0) >= (rect.x1 - rect.x0) * 1.15) {
       const vertical = layoutMangaVertical({ area, text: translation, minFont, maxFont });
-      if (vertical && (!layout || vertical.font >= layout.font * 0.65)) layout = vertical;
+      if (vertical) layout = vertical;
     }
     if (!layout) continue;
+    layout = seatInside(area, layout);
     const strokeWidth = Math.max(1.5, layout.font * style.ratio);
     const spill = strokeWidth + 2;
     const textRects = layout.vertical
@@ -1860,16 +2344,17 @@ function joinRegions(a, b) {
   };
 }
 
-/** 左右挨着或上下紧挨、面积接近的框，也当成同一段。 */
+/** 左右挨着或上下紧挨、面积接近的框，也当成同一段。对白气泡贴在一起仍是两句话。 */
 function nearRegions(a, b) {
   if (overlapRatio(a, b) >= 0.55) return true;
+  if (a.type === 'dialogue' || b.type === 'dialogue') return false;
   const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
   const overlapX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
   const shorter = Math.min(a.h, b.h);
   const narrower = Math.min(a.w, b.w);
   const gapX = Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w);
   const gapY = Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h);
-  // 同一段话被拆成的几块贴得很近；隔着一段距离的是各自独立的文字（封面上并排的两条字）
+  // 同一段旁白被拆成的几块贴得很近；隔着一段距离的是各自独立的文字
   const sideBySide = overlapY >= shorter * 0.55 && gapX <= narrower * 0.2;
   const stacked = overlapX >= narrower * 0.55 && gapY <= shorter * 0.2;
   return sideBySide || stacked;
@@ -1898,6 +2383,33 @@ export function mergeMangaRegions(regions) {
     merged.push(current);
   }
   return merged;
+}
+
+/**
+ * 拟声词胶囊的位置。四边都会压住译文或超出页面时返回 hidden，不许盖住字。
+ * 坐标和 sfx、obstacles 用同一套（页面像素或视口像素都可以）。
+ */
+export function chooseSfxAnchor({ sfx, tagW, tagH, obstacles = [], bounds = null }) {
+  const gap = 4;
+  const candidates = [
+    { left: (sfx.left + sfx.right - tagW) / 2, top: sfx.bottom + gap, up: false },
+    { left: (sfx.left + sfx.right - tagW) / 2, top: sfx.top - tagH - gap, up: true },
+    { left: sfx.right + gap, top: (sfx.top + sfx.bottom - tagH) / 2, up: false },
+    { left: sfx.left - tagW - gap, top: (sfx.top + sfx.bottom - tagH) / 2, up: false },
+  ];
+  const blocked = (left, top) => {
+    const box = { left, top, right: left + tagW, bottom: top + tagH };
+    if (bounds && (box.left < bounds.left || box.top < bounds.top || box.right > bounds.right || box.bottom > bounds.bottom)) {
+      return true;
+    }
+    return obstacles.some((obstacle) => (
+      box.left < obstacle.right - 2 && box.right > obstacle.left + 2
+      && box.top < obstacle.bottom - 2 && box.bottom > obstacle.top + 2
+    ));
+  };
+  const place = candidates.find((candidate) => !blocked(candidate.left, candidate.top));
+  if (!place) return { hidden: true };
+  return { hidden: false, left: place.left, top: place.top, up: place.up };
 }
 
 /** FNV-1a 32 位，返回 8 位十六进制。 */

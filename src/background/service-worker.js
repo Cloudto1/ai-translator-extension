@@ -95,7 +95,10 @@ async function ensureContent(tabId) {
     /* 未注入，继续注入 */
   }
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['src/content/content.js'] });
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['src/content/bundled-libs.js', 'src/content/content.js'],
+    });
     return true;
   } catch (err) {
     console.warn('[AI翻译] 注入内容脚本失败：', err);

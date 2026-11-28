@@ -689,15 +689,9 @@
   }
 
   let rememberLib = null;
-  let rememberPromise = null;
   function loadRememberLib() {
-    if (!rememberPromise) {
-      rememberPromise = import(chrome.runtime.getURL('src/lib/remember.js')).then((lib) => {
-        rememberLib = lib;
-        return lib;
-      });
-    }
-    return rememberPromise;
+    rememberLib = extensionLibs().remember;
+    return Promise.resolve(rememberLib);
   }
 
   function rememberedTranslation(text) {
@@ -1458,7 +1452,7 @@
   /* ---------------------------------------------------------------- */
 
   const MANGA_FONT = '"Source Han Sans SC", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Yu Gothic", sans-serif';
-  let mangaLibPromise = null;
+  let mangaLib = null;
   let mangaOn = false;
   let mangaTimer = 0;
   let mangaDebounce = 0;
@@ -1474,11 +1468,17 @@
   const mangaInflight = new Set();
   let mangaBoxes = [];
 
-  function loadMangaLib() {
-    if (!mangaLibPromise) {
-      mangaLibPromise = import(chrome.runtime.getURL('src/lib/manga.js'));
+  function extensionLibs() {
+    const libs = globalThis.__AIT_LIBS__;
+    if (!libs?.remember || !libs?.manga) {
+      throw new Error('扩展库没有注入。请在扩展页重新加载后再试。');
     }
-    return mangaLibPromise;
+    return libs;
+  }
+
+  function loadMangaLib() {
+    mangaLib = extensionLibs().manga;
+    return Promise.resolve(mangaLib);
   }
 
   function rememberManga(key, value) {
@@ -1612,15 +1612,39 @@
       }
       box.node.style.display = 'block';
       if (box.tag) {
-        // 小标注贴在拟声词下面，靠近页面底边时放到上面；水平方向别超出页面
-        const up = box.patch.y + box.patch.h > 0.9;
-        const centerX = rect.left + (box.patch.x + box.patch.w / 2) * rect.width;
-        const half = Math.min(80, rect.width / 2 - 4);
-        const x = Math.min(rect.right - half - 4, Math.max(rect.left + half + 4, centerX));
-        box.node.classList.toggle('ait-up', up);
-        box.node.style.left = `${x}px`;
-        box.node.style.top = `${up ? rect.top + box.patch.y * rect.height - 4 : rect.top + (box.patch.y + box.patch.h) * rect.height + 4}px`;
-        box.node.style.transform = up ? 'translate(-50%, -100%)' : 'translateX(-50%)';
+        // 小标注避开已经嵌好的译文。先试拟声词下方，挡住字就改到上方或左右
+        const tagW = Math.max(36, box.node.offsetWidth || 72);
+        const tagH = Math.max(18, box.node.offsetHeight || 22);
+        const sfx = {
+          left: rect.left + box.patch.x * rect.width,
+          top: rect.top + box.patch.y * rect.height,
+          right: rect.left + (box.patch.x + box.patch.w) * rect.width,
+          bottom: rect.top + (box.patch.y + box.patch.h) * rect.height,
+        };
+        const patches = mangaBoxes
+          .filter((other) => other.el === box.el && !other.tag)
+          .map((other) => ({
+            left: rect.left + other.patch.x * rect.width,
+            top: rect.top + other.patch.y * rect.height,
+            right: rect.left + (other.patch.x + other.patch.w) * rect.width,
+            bottom: rect.top + (other.patch.y + other.patch.h) * rect.height,
+          }));
+        const place = mangaLib?.chooseSfxAnchor?.({
+          sfx,
+          tagW,
+          tagH,
+          obstacles: patches,
+          bounds: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+        }) || { hidden: true };
+        if (place.hidden) {
+          box.node.style.display = 'none';
+          return true;
+        }
+        const centerX = Math.min(rect.right - tagW / 2 - 4, Math.max(rect.left + tagW / 2 + 4, place.left + tagW / 2));
+        box.node.classList.toggle('ait-up', place.up);
+        box.node.style.left = `${centerX}px`;
+        box.node.style.top = `${place.top}px`;
+        box.node.style.transform = 'translateX(-50%)';
         return true;
       }
       box.node.style.left = `${rect.left + box.patch.x * rect.width}px`;
@@ -1852,8 +1876,12 @@
     try {
       const result = await request.promise;
       if (!mangaOn) return;
-      const patches = composeMangaPage(lib, bitmap, result?.regions || []);
-      const tags = (result?.sfx || []).map((item) => ({
+      const pageImage = bitmap.getContext('2d', { willReadFrequently: true })
+        .getImageData(0, 0, bitmap.width, bitmap.height);
+      const claimed = lib.claimBalloonSfx?.(pageImage, result?.regions || [], result?.sfx || [])
+        || { regions: result?.regions || [], sfx: result?.sfx || [] };
+      const patches = composeMangaPage(lib, bitmap, claimed.regions);
+      const tags = (claimed.sfx || []).map((item) => ({
         text: item.text, translation: item.translation, note: item.note || '', x: item.x, y: item.y, w: item.w, h: item.h,
       }));
       if (!patches.length && !tags.length) {
