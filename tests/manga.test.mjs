@@ -20,7 +20,75 @@ import {
   classifyMangaResult,
   mangaCacheSuffix,
   runMangaTranslation,
+  planMangaRequests,
 } from '../src/lib/manga.js';
+
+test('跟随调度：刚停下的页先等一会，停够了才发请求', () => {
+  const pages = [{ key: 'p2', since: 1000 }];
+  const early = planMangaRequests({ pages, inflight: [], now: 1200, settleMs: 500 });
+  assert.deepEqual(early.start, []);
+  assert.equal(early.wakeIn, 300);
+  const late = planMangaRequests({ pages, inflight: [], now: 1500, settleMs: 500 });
+  assert.deepEqual(late.start, ['p2']);
+  assert.equal(late.wakeIn, null);
+});
+
+test('跟随调度：旧页的请求不挡新页，名额不够时先取消早已翻走的页', () => {
+  const inflight = [
+    { key: 'p1', startedAt: 100 },
+    { key: 'p3', startedAt: 300 },
+  ];
+  const plan = planMangaRequests({
+    pages: [{ key: 'p5', since: 0 }],
+    inflight,
+    now: 5000,
+    settleMs: 500,
+    maxInflight: 2,
+  });
+  assert.deepEqual(plan.start, ['p5']);
+  assert.deepEqual(plan.abort, ['p1']);
+});
+
+test('跟随调度：名额没满时旧页继续跑完，结果留着翻回来用', () => {
+  const plan = planMangaRequests({
+    pages: [{ key: 'p2', since: 0 }],
+    inflight: [{ key: 'p1', startedAt: 100 }],
+    now: 5000,
+    settleMs: 500,
+    maxInflight: 2,
+  });
+  assert.deepEqual(plan.start, ['p2']);
+  assert.deepEqual(plan.abort, []);
+});
+
+test('跟随调度：正在显示的页不被取消；已在请求或已有结果的页不重复发', () => {
+  const plan = planMangaRequests({
+    pages: [
+      { key: 'a', since: 0 },
+      { key: 'b', since: 0, cached: true },
+      { key: 'c', since: 0 },
+      { key: 'a', since: 0 },
+    ],
+    inflight: [{ key: 'a', startedAt: 1 }, { key: 'x', startedAt: 2 }],
+    now: 5000,
+    settleMs: 500,
+    maxInflight: 2,
+  });
+  assert.deepEqual(plan.abort, ['x']);
+  assert.deepEqual(plan.start, ['c']);
+});
+
+test('跟随调度：显示中的页都在请求、名额已满时，新页等下一轮', () => {
+  const plan = planMangaRequests({
+    pages: [{ key: 'a', since: 0 }, { key: 'b', since: 0 }, { key: 'c', since: 0 }],
+    inflight: [{ key: 'a', startedAt: 1 }, { key: 'b', startedAt: 2 }],
+    now: 5000,
+    settleMs: 500,
+    maxInflight: 2,
+  });
+  assert.deepEqual(plan.abort, []);
+  assert.deepEqual(plan.start, []);
+});
 
 function page(id, overrides = {}) {
   const width = overrides.width ?? 400;

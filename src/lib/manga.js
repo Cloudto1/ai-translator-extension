@@ -2486,6 +2486,48 @@ export function mangaCacheSuffix(settings) {
   return `${source}>${target}`;
 }
 
+export const MANGA_SCHEDULE = Object.freeze({ settleMs: 500, maxInflight: 2 });
+
+/**
+ * 跟随翻页时，决定这一轮发哪些请求、取消哪些。
+ * pages 是屏幕上各画面现在显示的页：{ key, since, cached }，since 是这一页开始显示的时刻。
+ * inflight 是还没回来的请求：{ key, startedAt }。
+ * 停够 settleMs 的页才发，快速翻过去的页不发。
+ * 同时在跑的请求超过 maxInflight 时，先取消最早的、已经不在屏幕上的页；正在显示的页不取消。
+ * wakeIn 是最近一页停够还要等多久，没有等待中的页时为 null。
+ */
+export function planMangaRequests({
+  pages = [],
+  inflight = [],
+  now = 0,
+  settleMs = MANGA_SCHEDULE.settleMs,
+  maxInflight = MANGA_SCHEDULE.maxInflight,
+} = {}) {
+  const running = new Set(inflight.map((item) => item.key));
+  const shown = new Set(pages.map((page) => page.key));
+  const ready = [];
+  let wakeIn = null;
+  const seen = new Set();
+  for (const page of pages) {
+    if (seen.has(page.key)) continue;
+    seen.add(page.key);
+    if (page.cached || running.has(page.key)) continue;
+    const wait = page.since + settleMs - now;
+    if (wait <= 0) ready.push(page.key);
+    else wakeIn = wakeIn == null ? wait : Math.min(wakeIn, wait);
+  }
+  const stale = inflight
+    .filter((item) => !shown.has(item.key))
+    .sort((a, b) => a.startedAt - b.startedAt);
+  const abort = [];
+  let busy = inflight.length;
+  while (busy + ready.length > maxInflight && stale.length) {
+    abort.push(stale.shift().key);
+    busy -= 1;
+  }
+  return { start: ready.slice(0, Math.max(0, maxInflight - busy)), abort, wakeIn };
+}
+
 function outcome(action, extra) {
   return {
     action,

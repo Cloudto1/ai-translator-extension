@@ -118,6 +118,7 @@ window.__setMangaPage=function(n){ img.src=draw('P'+n); };
 let mockDelayMs = 0;
 let mangaMode = 'ok';
 let mangaCalls = 0;
+let mangaDelayMs = 0;
 
 async function handleMockApi(req, res) {
   if (req.url?.startsWith('/mock/delay')) {
@@ -127,8 +128,10 @@ async function handleMockApi(req, res) {
     return;
   }
   if (req.url?.startsWith('/mock/manga-result')) {
-    const mode = new URL(req.url, 'http://localhost').searchParams.get('mode');
+    const params = new URL(req.url, 'http://localhost').searchParams;
+    const mode = params.get('mode');
     if (mode) mangaMode = mode;
+    if (params.has('delay')) mangaDelayMs = Number(params.get('delay')) || 0;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ ok: true, mangaMode, mangaCalls }));
     return;
@@ -146,6 +149,7 @@ async function handleMockApi(req, res) {
   const mangaParts = Array.isArray(userContent) ? userContent : null;
   if (mangaParts?.some((part) => part?.type === 'image_url')) {
     mangaCalls += 1;
+    if (mangaDelayMs) await new Promise((r) => setTimeout(r, mangaDelayMs));
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (mangaMode === 'refuse') {
       res.end(
@@ -1742,6 +1746,35 @@ async function main() {
     await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '回到第一页', timeout: 10000 });
     await new Promise((r) => setTimeout(r, 1200));
     assert((await mangaCallCount()) === 2, '回到已翻译的页不应再次请求');
+  });
+
+  await step('快速翻页只翻停下的那一页，旧页的慢请求不挡新页、也不画到新页上', async () => {
+    await fetch(`${baseUrl}/mock/manga-result?mode=ok&delay=2500`);
+    try {
+      const base = await mangaCallCount();
+      for (const n of [5, 6, 7]) {
+        await page.evaluate((x) => window.__setMangaPage(x), n);
+        await page.waitForTimeout(120);
+      }
+      await page.evaluate(() => window.__setMangaPage(8));
+      await waitFor(async () => (await mangaCallCount()) === base + 1, { label: '停下的页请求', timeout: 3000 });
+      await waitFor(async () => (await page.locator('.ait-manga-busy').count()) > 0, { label: '翻译中提示', timeout: 3000 });
+      await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '第八页译文', timeout: 6000 });
+      assert((await mangaCallCount()) === base + 1, '快速翻过的页不应发请求');
+      assert((await page.locator('.ait-manga-busy').count()) === 0, '译好后翻译中提示应消失');
+
+      await page.evaluate(() => window.__setMangaPage(9));
+      await waitFor(async () => (await mangaCallCount()) === base + 2, { label: '第九页请求', timeout: 3000 });
+      await page.evaluate(() => window.__setMangaPage(10));
+      const flippedAt = Date.now();
+      await waitFor(async () => (await mangaCallCount()) === base + 3, { label: '第十页请求', timeout: 2000 });
+      assert(Date.now() - flippedAt < 2000, '新页的请求被旧页挡住了');
+      await page.waitForTimeout(Math.max(0, flippedAt + 2200 - Date.now()));
+      assert((await page.locator('.ait-manga-box').count()) === 0, '第九页的结果不应画到第十页上');
+      await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '第十页译文', timeout: 6000 });
+    } finally {
+      await fetch(`${baseUrl}/mock/manga-result?delay=0`);
+    }
   });
 
   await step('审核拒绝时跳过这一页并保持跟随', async () => {

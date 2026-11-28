@@ -373,6 +373,12 @@
     .ait-manga-tag.ait-up .ait-manga-note { top: auto; bottom: calc(100% + 6px); }
     .ait-manga-tag:hover .ait-manga-note { display: block; }
     .ait-manga-tag .ait-manga-from { opacity: .55; font-weight: 400; font-size: 11px; margin-right: 4px; }
+    .ait-manga-busy {
+      position: fixed; display: flex; align-items: center; gap: 6px; pointer-events: none;
+      padding: 4px 10px; border-radius: 999px; transform: translateX(-100%);
+      background: rgba(30, 32, 40, .86); color: #fff;
+      font: 400 12px/1.4 "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    }
     code { background: var(--ait-primary-weak); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
     .ait-error { color: var(--ait-err); }
     strong { font-weight: 700; }
@@ -1458,14 +1464,18 @@
   let mangaDebounce = 0;
   let mangaFrame = 0;
   let mangaObserver = null;
-  let mangaRequest = null;
+  let mangaWake = 0;
   let mangaScanning = false;
   let mangaScanAgain = false;
   let mangaFoundSurface = false;
   let mangaMissingToast = false;
+  let mangaFresh = false;
+  let mangaLastShot = 0;
   const mangaCache = new Map();
   const mangaFp = new WeakMap();
-  const mangaInflight = new Set();
+  /** key -> { request, el, startedAt } */
+  const mangaRequests = new Map();
+  const mangaBusy = new Map();
   let mangaBoxes = [];
 
   function extensionLibs() {
@@ -1787,6 +1797,10 @@
         /* 跨域图片，改截当前画面 */
       }
     }
+    // 浏览器限制每秒最多截两次，超了会直接失败
+    const gap = mangaLastShot + 520 - Date.now();
+    if (gap > 0) await new Promise((resolve) => setTimeout(resolve, gap));
+    if (!mangaOn || !el.isConnected) return null;
     const rect = el.getBoundingClientRect();
     const layer = ui?.manga;
     const previous = layer ? layer.style.visibility : '';
@@ -1794,6 +1808,7 @@
     try {
       // 等浏览器把遮盖藏起来再截，否则截图里会带上译文
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      mangaLastShot = Date.now();
       const shot = await sendMessage({ type: MSG.CAPTURE_VIEWPORT });
       if (!shot?.ok || !shot.dataUrl) return null;
       return await cropScreenshot(shot.dataUrl, rect, window.devicePixelRatio || 1);
@@ -1827,7 +1842,9 @@
   function stopMangaWatch() {
     window.clearInterval(mangaTimer);
     window.clearTimeout(mangaDebounce);
+    window.clearTimeout(mangaWake);
     window.cancelAnimationFrame(mangaFrame);
+    mangaWake = 0;
     mangaTimer = 0;
     mangaDebounce = 0;
     mangaFrame = 0;
@@ -1842,8 +1859,8 @@
   function stopManga({ announce = true } = {}) {
     mangaOn = false;
     stopMangaWatch();
-    mangaRequest?.abort();
-    mangaRequest = null;
+    for (const key of [...mangaRequests.keys()]) abortMangaJob(key);
+    clearMangaBusy();
     clearMangaBoxes();
     if (announce) toast('已关闭漫画翻译');
   }
@@ -1853,28 +1870,65 @@
     window.clearTimeout(mangaDebounce);
     mangaDebounce = window.setTimeout(() => {
       scanManga();
-    }, 400);
+    }, 150);
+  }
+
+  /** 画面正在显示的页还没译好时，在它右上角挂一个「翻译中」 */
+  function placeMangaBusy() {
+    const waiting = new Set();
+    for (const [key, job] of mangaRequests) {
+      if (job.el.isConnected && mangaFp.get(job.el)?.key === key) waiting.add(job.el);
+    }
+    for (const [el, node] of mangaBusy) {
+      if (waiting.has(el)) continue;
+      node.remove();
+      mangaBusy.delete(el);
+    }
+    for (const el of waiting) {
+      let node = mangaBusy.get(el);
+      if (!node) {
+        node = document.createElement('div');
+        node.className = 'ait-manga-busy';
+        node.innerHTML = '<span class="ait-spin"></span>翻译中';
+        ensureMangaLayer().appendChild(node);
+        mangaBusy.set(el, node);
+      }
+      const rect = el.getBoundingClientRect();
+      const right = Math.min(rect.right, window.innerWidth) - 8;
+      const top = Math.max(rect.top, 0) + 8;
+      node.style.left = `${right}px`;
+      node.style.top = `${top}px`;
+    }
+  }
+
+  function clearMangaBusy() {
+    for (const node of mangaBusy.values()) node.remove();
+    mangaBusy.clear();
   }
 
   function watchMangaFrame() {
     if (!mangaOn) return;
     placeMangaBoxes();
+    placeMangaBusy();
     mangaFrame = window.requestAnimationFrame(watchMangaFrame);
   }
 
+  /** 结果按页记下；只有画面还停在这一页时才画上去，翻走了就留着等翻回来 */
   async function requestManga(lib, el, bitmap, key) {
-    if (mangaInflight.has(key)) return;
-    mangaInflight.add(key);
-    const settings = await getSettings();
-    const packed = packCanvas(bitmap);
-    const request = startRequest(REQ.TRANSLATE_MANGA, {
-      image: packed.dataUrl,
-      sourceLang: settings?.sourceLang,
-      targetLang: settings?.targetLang,
-    });
-    mangaRequest = request;
+    if (mangaRequests.has(key)) return;
+    const job = { request: null, el, startedAt: Date.now() };
+    mangaRequests.set(key, job);
+    const showing = () => mangaOn && el.isConnected && mangaFp.get(el)?.key === key;
     try {
-      const result = await request.promise;
+      const settings = await getSettings();
+      const packed = packCanvas(bitmap);
+      if (!mangaOn || mangaRequests.get(key) !== job) return;
+      job.request = startRequest(REQ.TRANSLATE_MANGA, {
+        image: packed.dataUrl,
+        sourceLang: settings?.sourceLang,
+        targetLang: settings?.targetLang,
+      });
+      const result = await job.request.promise;
       if (!mangaOn) return;
       const pageImage = bitmap.getContext('2d', { willReadFrequently: true })
         .getImageData(0, 0, bitmap.width, bitmap.height);
@@ -1886,27 +1940,41 @@
       }));
       if (!patches.length && !tags.length) {
         rememberManga(key, { status: 'empty', patches: [] });
-        clearBoxesFor(el);
-        toast('这一页没有对白或旁白');
+        if (showing()) {
+          clearBoxesFor(el);
+          toast('这一页没有对白或旁白');
+        }
         return;
       }
       const entry = { status: 'ok', patches, tags };
       rememberManga(key, entry);
-      paintManga(el, entry, key);
+      if (showing()) paintManga(el, entry, key);
     } catch (err) {
       if (!mangaOn || err?.code === 'ABORTED') return;
       if (err?.code === 'CONTENT_REFUSED' || err?.code === 'TRUNCATED' || err?.code === 'PARSE_ERROR') {
         rememberManga(key, { status: err.code === 'CONTENT_REFUSED' ? 'refused' : 'failed', patches: [] });
-        clearBoxesFor(el);
-        toast(err.message || '这一页没有翻译', 'error', 6000);
+        if (showing()) {
+          clearBoxesFor(el);
+          toast(err.message || '这一页没有翻译', 'error', 6000);
+        }
         return;
       }
       toast(err?.message || '漫画翻译失败', 'error', 6000);
       stopManga({ announce: false });
     } finally {
-      if (mangaRequest === request) mangaRequest = null;
-      mangaInflight.delete(key);
+      if (mangaRequests.get(key) === job) {
+        mangaRequests.delete(key);
+        // 腾出名额，等着的页可以发了
+        if (mangaOn) onMangaActivity();
+      }
     }
+  }
+
+  function abortMangaJob(key) {
+    const job = mangaRequests.get(key);
+    if (!job) return;
+    mangaRequests.delete(key);
+    job.request?.abort();
   }
 
   async function scanMangaOnce() {
@@ -1927,6 +1995,10 @@
     }
     mangaFoundSurface = true;
     const suffix = lib.mangaCacheSuffix(settings);
+    // 刚开启时屏幕上的页早就停着了，不用再等
+    const fresh = mangaFresh;
+    mangaFresh = false;
+    const pages = [];
     for (const item of picked) {
       if (!mangaOn) return;
       const token = imageToken(item.el);
@@ -1939,24 +2011,44 @@
         if (!bitmap) continue;
         key = `${hashCanvas(bitmap, lib.fnv1a32)}:${suffix}`;
       }
-      const cached = mangaCache.get(key);
-      if (cached) {
-        if (cached.status === 'ok') paintManga(item.el, cached, key);
-        mangaFp.set(item.el, { key, since: Date.now() });
-        continue;
-      }
       const prev = mangaFp.get(item.el);
+      let fp = prev;
       if (!prev || prev.key !== key) {
         if (prev?.key) clearBoxesFor(item.el);
-        mangaFp.set(item.el, { key, since: Date.now(), bitmap });
-        continue;
+        fp = { key, since: fresh ? 0 : Date.now(), bitmap };
+        mangaFp.set(item.el, fp);
+      } else if (bitmap) {
+        fp.bitmap = bitmap;
       }
-      if (Date.now() - prev.since < 400 || mangaInflight.has(key)) continue;
+      const cached = mangaCache.get(key);
+      if (cached) paintManga(item.el, cached, key);
+      pages.push({ key, since: fp.since, cached: Boolean(cached), el: item.el });
+    }
+    if (!mangaOn) return;
+
+    const now = Date.now();
+    const plan = lib.planMangaRequests({
+      pages,
+      inflight: [...mangaRequests].map(([key, job]) => ({ key, startedAt: job.startedAt })),
+      now,
+    });
+    for (const key of plan.abort) abortMangaJob(key);
+    for (const key of plan.start) {
+      const page = pages.find((item) => item.key === key);
+      const fp = mangaFp.get(page.el);
+      let bitmap = fp?.key === key ? fp.bitmap : null;
       if (!bitmap) {
-        bitmap = prev.bitmap || (await captureSurface(item.el));
-        if (!bitmap) continue;
+        bitmap = await captureSurface(page.el);
+        if (!bitmap || !mangaOn) continue;
       }
-      await requestManga(lib, item.el, bitmap, key);
+      if (fp) fp.bitmap = null;
+      requestManga(lib, page.el, bitmap, key);
+    }
+    window.clearTimeout(mangaWake);
+    if (plan.wakeIn != null) {
+      mangaWake = window.setTimeout(() => {
+        if (mangaOn) scanManga();
+      }, plan.wakeIn + 30);
     }
   }
 
@@ -1988,6 +2080,7 @@
     mangaOn = true;
     mangaFoundSurface = false;
     mangaMissingToast = false;
+    mangaFresh = true;
     window.addEventListener('scroll', onMangaActivity, true);
     window.addEventListener('resize', onMangaActivity);
     document.addEventListener('click', onMangaActivity, true);
@@ -2002,9 +2095,6 @@
     mangaTimer = window.setInterval(onMangaActivity, 700);
     watchMangaFrame();
     scanManga();
-    window.setTimeout(() => {
-      if (mangaOn) scanManga();
-    }, 450);
   }
 
   /* ---------------------------------------------------------------- */
