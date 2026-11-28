@@ -113,19 +113,33 @@ const SFX_LIMIT = 8;
  * 解析模型输出。缺字段和落在画面外的框会被丢掉。对白、旁白的框会扩 2%。
  * 拟声词不擦字、不嵌字，单独放在 sfx 里：译文、一句解读和原来的框（不扩），页面上只贴一个小标注。
  * 模型没有真的翻译（译文和原文一样）的拟声词也丢掉。
+ * 传了 boxes（本地检测出的编号文字框）时，带编号的条目一律用检测框的位置，不用模型估的坐标；
+ * 没编号、但给了坐标的条目是模型补上的漏网文字，照旧按坐标处理。
  */
-export function parseMangaRegions(raw) {
+export function parseMangaRegions(raw, { boxes = null } = {}) {
   const data = extractJsonArray(raw);
   if (!Array.isArray(data)) return { ok: false, reason: 'parse', regions: [], sfx: [] };
   const regions = [];
   const sfx = [];
+  const used = new Set();
   for (const item of data) {
     if (!item || typeof item !== 'object') continue;
     if (item.type !== 'dialogue' && item.type !== 'narration' && item.type !== 'sfx') continue;
     const text = String(item.text ?? '').trim();
     const translation = String(item.translation ?? '').trim();
     if (!text || !translation) continue;
-    const box = clampBox(item);
+    const id = Number(item.id);
+    const marked = boxes && Number.isInteger(id) && id >= 1 ? boxes[id - 1] : null;
+    let box = null;
+    let bubble = null;
+    if (marked) {
+      if (used.has(id)) continue;
+      used.add(id);
+      box = { x: marked.x0, y: marked.y0, w: marked.x1 - marked.x0, h: marked.y1 - marked.y0 };
+      bubble = marked.bubble || null;
+    } else {
+      box = clampBox(item);
+    }
     if (!box) continue;
     if (item.type === 'sfx') {
       if (translation === text || sfx.length >= SFX_LIMIT) continue;
@@ -133,7 +147,10 @@ export function parseMangaRegions(raw) {
       sfx.push({ type: 'sfx', text, translation: translation.slice(0, 24), note, ...box });
       continue;
     }
-    regions.push({ type: item.type, text, translation, ...expandBox(box) });
+    const region = { type: item.type, text, translation, ...expandBox(box) };
+    if (marked) region.detected = true;
+    if (bubble) region.bubble = bubble;
+    regions.push(region);
   }
   return { ok: true, regions, sfx };
 }
@@ -2139,6 +2156,187 @@ export function claimBalloonSfx(image, regions, sfx) {
   return { regions: [...(regions || []), ...extra], sfx: kept };
 }
 
+/**
+ * 检测模型找出的字：已经确定是字，不再按「细笔画」去猜，粗体字、片假名、注音一起擦。
+ * 框四边外扩一些包住注音。框外一圈底色差不多一样（白气泡、灰气泡、白底）时，框里整块涂成底色；
+ * 底下是画（网点、背景）时，只擦和底色反差大的像素，用四周的颜色补。
+ * 底色一样时，从框边伸进来的线（气泡轮廓、人物的线）连着框外，不是字，保留。
+ */
+function eraseDetected(out, image, rect, clip = null) {
+  const W = image.width;
+  const H = image.height;
+  const data = image.data;
+  const pad = Math.max(4, Math.round(Math.min(rect.x1 - rect.x0, rect.y1 - rect.y0) * 0.15));
+  const lim = clip || { x0: 0, y0: 0, x1: W, y1: H };
+  const mask = {
+    x0: Math.max(lim.x0, rect.x0 - pad),
+    y0: Math.max(lim.y0, rect.y0 - pad),
+    x1: Math.min(lim.x1, rect.x1 + pad),
+    y1: Math.min(lim.y1, rect.y1 + pad),
+  };
+  const ring = Math.max(4, Math.round(pad / 2));
+  const work = {
+    x0: Math.max(0, mask.x0 - ring),
+    y0: Math.max(0, mask.y0 - ring),
+    x1: Math.min(W, mask.x1 + ring),
+    y1: Math.min(H, mask.y1 + ring),
+  };
+  const w = work.x1 - work.x0;
+  const h = work.y1 - work.y0;
+  const inMask = (x, y) => x >= mask.x0 && x < mask.x1 && y >= mask.y0 && y < mask.y1;
+  const rs = [];
+  const gs = [];
+  const bs = [];
+  const ls = [];
+  for (let y = work.y0; y < work.y1; y += 1) {
+    for (let x = work.x0; x < work.x1; x += 1) {
+      if (inMask(x, y)) continue;
+      const i = (y * W + x) * 4;
+      rs.push(data[i]);
+      gs.push(data[i + 1]);
+      bs.push(data[i + 2]);
+      ls.push(lumAt(data, i));
+    }
+  }
+  let bg = rs.length
+    ? { r: Math.round(median(rs)), g: Math.round(median(gs)), b: Math.round(median(bs)) }
+    : { r: 255, g: 255, b: 255 };
+  let flat;
+  if (clip) {
+    // 气泡里的字：贴着轮廓时外圈一半是气泡外的画，靠不住。框里纸占大头，取框里最多的那种颜色当纸色
+    const bins = new Array(32).fill(null).map(() => ({ n: 0, r: 0, g: 0, b: 0 }));
+    for (let y = mask.y0; y < mask.y1; y += 1) {
+      for (let x = mask.x0; x < mask.x1; x += 1) {
+        const i = (y * W + x) * 4;
+        const bin = bins[Math.min(31, Math.floor(lumAt(data, i) / 8))];
+        bin.n += 1;
+        bin.r += data[i];
+        bin.g += data[i + 1];
+        bin.b += data[i + 2];
+      }
+    }
+    const top = bins.reduce((a, b) => (b.n > a.n ? b : a));
+    if (top.n) bg = { r: Math.round(top.r / top.n), g: Math.round(top.g / top.n), b: Math.round(top.b / top.n) };
+    flat = true;
+  } else {
+    const ringLum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+    // 外圈过半是同一种底色就算纯色底；渐变、网点到不了一半
+    flat = ls.filter((v) => Math.abs(v - ringLum) <= 28).length / Math.max(1, ls.length) >= 0.5;
+  }
+  const bgLum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+
+  // 框里和底色反差大的像素；从框边连进来的那些是框外的线，留着
+  const ink = new Uint8Array(w * h);
+  for (let y = mask.y0; y < mask.y1; y += 1) {
+    for (let x = mask.x0; x < mask.x1; x += 1) {
+      if (Math.abs(lumAt(data, (y * W + x) * 4) - bgLum) > 40) ink[(y - work.y0) * w + (x - work.x0)] = 1;
+    }
+  }
+  const keep = new Uint8Array(w * h);
+  const stack = [];
+  const seed = (x, y) => {
+    const i = (y - work.y0) * w + (x - work.x0);
+    if (ink[i] && !keep[i]) {
+      keep[i] = 1;
+      stack.push(i);
+    }
+  };
+  for (let x = mask.x0; x < mask.x1; x += 1) {
+    seed(x, mask.y0);
+    seed(x, mask.y1 - 1);
+  }
+  for (let y = mask.y0; y < mask.y1; y += 1) {
+    seed(mask.x0, y);
+    seed(mask.x1 - 1, y);
+  }
+  while (stack.length) {
+    const i = stack.pop();
+    const x = (i % w) + work.x0;
+    const y = Math.floor(i / w) + work.y0;
+    if (x > mask.x0) seed(x - 1, y);
+    if (x < mask.x1 - 1) seed(x + 1, y);
+    if (y > mask.y0) seed(x, y - 1);
+    if (y < mask.y1 - 1) seed(x, y + 1);
+  }
+
+  if (flat) {
+    for (let y = mask.y0; y < mask.y1; y += 1) {
+      for (let x = mask.x0; x < mask.x1; x += 1) {
+        if (keep[(y - work.y0) * w + (x - work.x0)]) continue;
+        const o = (y * W + x) * 4;
+        out[o] = bg.r;
+        out[o + 1] = bg.g;
+        out[o + 2] = bg.b;
+      }
+    }
+  } else {
+    // 底色不匀（渐变、网点）时，底色本身也会被当成「墨」，又连着框边，不能按连通去留，否则字跟着底一起留下
+    const erase = ink;
+    // 深色底上的白字带一圈黑描边，描边和底色差不多亮，要多扩几像素一起擦掉，不然留下字的残影
+    const grown = dilate(erase, w, h, Math.max(2, Math.round(pad / 2)));
+    const known = new Uint8Array(w * h);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const i = y * w + x;
+        if (grown[i] && !inMask(x + work.x0, y + work.y0)) grown[i] = 0;
+        if (!grown[i]) known[i] = 1;
+      }
+    }
+    pushPullFill(out, W, work.x0, work.y0, w, h, grown, known, bg);
+  }
+  return { work: mask, bg, bgLum };
+}
+
+/** 检测出的字一段一块：擦掉原文，有气泡就借气泡内圈排字 */
+function planDetectedBlocks(image, out, regions) {
+  const W = image.width;
+  const H = image.height;
+  const blocks = [];
+  for (const region of regions) {
+    const rect = pixelRect(image, region);
+    if (rect.x1 - rect.x0 < 2 || rect.y1 - rect.y0 < 2) continue;
+    const b = region.bubble;
+    const bubble = b && {
+      x0: Math.round(b.x0 * W),
+      y0: Math.round(b.y0 * H),
+      x1: Math.round(b.x1 * W),
+      y1: Math.round(b.y1 * H),
+    };
+    const inset = (box, share) => {
+      const dx = Math.round((box.x1 - box.x0) * share);
+      const dy = Math.round((box.y1 - box.y0) * share);
+      return { x0: box.x0 + dx, y0: box.y0 + dy, x1: box.x1 - dx, y1: box.y1 - dy };
+    };
+    const erased = eraseDetected(out, image, rect, bubble ? inset(bubble, 0.03) : null);
+    let area;
+    if (bubble) {
+      // 椭圆气泡的内接矩形大约每边缩 15%；原文那块一定能放字，并进来
+      const room = unionRect([inset(bubble, 0.15), rect]);
+      const edge = inset(bubble, 0.06);
+      area = boxArea({
+        x0: Math.max(room.x0, edge.x0),
+        y0: Math.max(room.y0, edge.y0),
+        x1: Math.min(room.x1, edge.x1),
+        y1: Math.min(room.y1, edge.y1),
+      }, W, H, 0);
+    } else {
+      area = boxArea(erased.work, W, H, 0.04);
+    }
+    const style = erased.bgLum < 110
+      ? { fill: '#ffffff', stroke: '#111111', ratio: 0.18 }
+      : { fill: '#141414', stroke: toHex(erased.bg), ratio: bubble ? 0.1 : 0.18 };
+    blocks.push({
+      members: [{ region, rect }],
+      rect,
+      grow: bubble ? 1.7 : 1.3,
+      area,
+      patch: erased.work,
+      style,
+    });
+  }
+  return blocks;
+}
+
 export function planMangaPage(image, regions, { measure: baseMeasure = defaultMangaMeasure } = {}) {
   const W = image.width;
   const H = image.height;
@@ -2146,7 +2344,10 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
   const measure = (text) => baseMeasure(text) + MANGA_TRACK * [...String(text || '')].length;
   const out = new Uint8ClampedArray(image.data);
   const groups = [];
-  for (const { region, raw } of coverVerticalColumns(image, mergeMangaRegions(regions))) {
+  const detected = regions.filter((region) => region?.detected && region.translation);
+  const guessed = regions.filter((region) => !region?.detected);
+  const blocks = planDetectedBlocks(image, out, detected);
+  for (const { region, raw } of coverVerticalColumns(image, mergeMangaRegions(guessed))) {
     const rect = tightTextRect(image, raw);
     // 字列把框填满时，框里没有纸，四周扩几像素才能看到包着它的气泡
     const probe = {
@@ -2163,7 +2364,6 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
     if (owner) owner.members.push({ region, rect, raw });
     else groups.push({ bubble, members: [{ region, rect, raw }] });
   }
-  const blocks = [];
   for (const group of groups) {
     const members = group.members.slice().sort((a, b) => b.rect.x1 - a.rect.x1 || a.rect.y0 - b.rect.y0);
     if (!group.bubble) {
@@ -2176,7 +2376,22 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       // 笔画是鲜艳彩色的，多半是标题、拟声词这类艺术字。两种都不画，免得糊一块。对白不能漏。
       const isDialogue = members[0].region.type === 'dialogue';
       if (!isDialogue && (erased.ratio < 0.08 || erased.colorful > 0.05 || erased.candColorful > 0.3)) continue;
-      const freeArea = boxArea(rect, W, H, 0.06);
+      let freeArea = boxArea(rect, W, H, 0.06);
+      const hint = members[0].region.bubble;
+      if (hint && isDialogue) {
+        // 检测模型认出了气泡，只是底不是纯白（灰底、半透明、带网点）：借气泡内圈排字，不挤在原文那一小块里
+        const bx0 = hint.x0 * W;
+        const by0 = hint.y0 * H;
+        const bw = (hint.x1 - hint.x0) * W;
+        const bh = (hint.y1 - hint.y0) * H;
+        const inner = {
+          x0: Math.round(bx0 + bw * 0.15),
+          y0: Math.round(by0 + bh * 0.15),
+          x1: Math.round(bx0 + bw * 0.85),
+          y1: Math.round(by0 + bh * 0.85),
+        };
+        if (inner.x1 > inner.x0 && inner.y1 > inner.y0) freeArea = boxArea(unionRect([rect, inner]), W, H, 0);
+      }
       // 原文是大字、译文却只能排得很小（竖排的大标语、广告字），擦了换成小字更难看：保留原样
       if (!isDialogue) {
         const translation = members.map((m) => m.region.translation).join('');
@@ -2546,7 +2761,7 @@ function outcome(action, extra) {
  * 编排一页看图。complete 负责真正发请求。
  * 截断、JSON 不完整、detail 不被接受，三种重试不会叠加，总共最多两次。
  */
-export async function runMangaTranslation({ dataUrl, sourceLang = 'auto', targetLang = 'zh', complete }) {
+export async function runMangaTranslation({ dataUrl, boxes = null, sourceLang = 'auto', targetLang = 'zh', complete }) {
   const state = { detail: 'high', strict: false, maxTokens: MANGA_LIMITS.maxTokens, attempt: 0 };
   let usage = null;
   while (state.attempt < 2) {
@@ -2555,6 +2770,7 @@ export async function runMangaTranslation({ dataUrl, sourceLang = 'auto', target
     try {
       result = await complete({
         dataUrl,
+        boxes,
         sourceLang,
         targetLang,
         detail: state.detail || undefined,
@@ -2608,7 +2824,7 @@ export async function runMangaTranslation({ dataUrl, sourceLang = 'auto', target
         targetLang,
       });
     }
-    const parsed = parseMangaRegions(result?.content || '');
+    const parsed = parseMangaRegions(result?.content || '', { boxes });
     if (!parsed.ok) {
       if (!state.strict && (result?.finishReason || 'stop') === 'stop' && state.attempt < 2) {
         state.strict = true;

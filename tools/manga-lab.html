@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>漫画嵌字调试</title></head>
+<body>
+<script src="../src/content/bundled-libs.js"></script>
+<script type="module">
+import * as ort from '../vendor/ort/ort.wasm.min.mjs';
+import { createDetector } from '../src/offscreen/detect-core.js';
+
+ort.env.wasm.numThreads = 1;
+ort.env.wasm.wasmPaths = new URL('../vendor/ort/', location.href).href;
+const detect = createDetector(ort, new URL('../vendor/manga-detector/detector-v4-s_int8.onnx', location.href).href);
+
+function load(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('图片读取失败'));
+    img.src = src;
+  });
+}
+
+/** 截图里只取漫画那块，放大 scale 倍，当作阅读器里的画面 */
+window.labPrepare = async (src, crop, scale) => {
+  const img = await load(src);
+  const [x0, y0, x1, y1] = crop || [0, 0, img.naturalWidth, img.naturalHeight];
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round((x1 - x0) * scale);
+  canvas.height = Math.round((y1 - y0) * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, x0, y0, x1 - x0, y1 - y0, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png');
+};
+
+window.labDetect = (src) => detect(src);
+
+/** composeSource 是从 content.js 原样取出的 MANGA_FONT 和 composeMangaPage */
+window.labCompose = async (src, regions, sfx, composeSource) => {
+  const composeMangaPage = new Function(`${composeSource}\nreturn composeMangaPage;`)();
+  const lib = globalThis.__AIT_LIBS__.manga;
+  const img = await load(src);
+  const bitmap = document.createElement('canvas');
+  bitmap.width = img.naturalWidth;
+  bitmap.height = img.naturalHeight;
+  const bctx = bitmap.getContext('2d', { willReadFrequently: true });
+  bctx.drawImage(img, 0, 0);
+  const pageImage = bctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  const claimed = lib.claimBalloonSfx(pageImage, regions, sfx);
+  const patches = composeMangaPage(lib, bitmap, claimed.regions);
+  const out = document.createElement('canvas');
+  out.width = bitmap.width;
+  out.height = bitmap.height;
+  const octx = out.getContext('2d');
+  octx.drawImage(bitmap, 0, 0);
+  for (const p of patches) octx.drawImage(p.canvas, p.x * out.width, p.y * out.height);
+  return out.toDataURL('image/png');
+};
+window.labReady = true;
+</script>
+</body>
+</html>

@@ -122,11 +122,29 @@ export function buildBatchTranslateMessages(texts, targetLang, { sourceLang = 'a
 /**
  * 漫画页看图。dataUrl 由调用方填入，detail 为空时不传该字段。
  */
-export function buildMangaMessages({ dataUrl, targetLang, sourceLang = 'auto', strict = false, detail = 'high' } = {}) {
+/** 文字框已经由本地模型找好、画上红框和号码。模型只按号读字、翻译、分类，不用估坐标。 */
+function numberedMangaRules(target, count, sourceLang, targetLang) {
+  return [
+    `You read one manga page image and translate its dialogue and narration into ${target}.`,
+    languageHint(sourceLang, targetLang),
+    `The page has ${count} red boxes, each labelled with a red number tag. Each box marks one block of text. The red boxes and tags are not part of the artwork; ignore them when reading.`,
+    'Return ONLY a JSON array, one item per numbered box, in number order. Do not describe the artwork.',
+    'Each item is {"id":1,"type":"dialogue"|"narration"|"sfx"|"skip","text":"original text in that box","translation":"translated","note":""}.',
+    'Read every column or line inside the box, including the last one. Ignore the small furigana (ruby) beside the main text.',
+    'Several boxes can belong to one sentence spread over balloons. Translate each box on its own part so that, read in number order, the translations form the whole sentence. Use the whole page as context.',
+    'dialogue is text in a speech balloon. narration is a caption box or plain text on the artwork, such as asides and name labels. sfx is sound-effect lettering drawn on the artwork.',
+    `For sfx, translation is a short natural ${target} onomatopoeia (a few characters) and note is one short sentence in ${target} explaining the sound.`,
+    'Use type "skip" with empty text for a box that holds no readable words: drawn faces or eyes, symbols, hearts, scribbles, a series title logo, page number, watermark, credits or advertisement.',
+    'Check each number tag carefully against the box position list in the user message, so that every translation goes to the box that really holds that text.',
+    'If clear dialogue or narration has no red box at all, add it with "id":0 and its position as fractions of the image: "x","y","w","h" (origin top-left).',
+  ];
+}
+
+export function buildMangaMessages({ dataUrl, boxes = null, targetLang, sourceLang = 'auto', strict = false, detail = 'high' } = {}) {
   const target = langName(targetLang);
   const image = { url: String(dataUrl || '') };
   if (detail) image.detail = detail;
-  const rules = [
+  const rules = boxes?.length ? numberedMangaRules(target, boxes.length, sourceLang, targetLang) : [
     `You read one manga page image and translate its dialogue and narration into ${target}.`,
     languageHint(sourceLang, targetLang),
     'Return ONLY a JSON array. Do not describe the artwork.',
@@ -144,12 +162,20 @@ export function buildMangaMessages({ dataUrl, targetLang, sourceLang = 'auto', s
     'If the page has no dialogue or narration, return [].',
   ];
   if (strict) rules.push('Your previous reply was not a JSON array. Reply with ONLY the JSON array.');
+  const pct = (v) => Math.round(v * 100);
+  const ask = boxes?.length
+    ? [
+      `Translate the text in boxes 1 to ${boxes.length}.`,
+      'Box positions in percent of the image (left, top, right, bottom):',
+      ...boxes.map((box, i) => `${i + 1}: ${pct(box.x0)}, ${pct(box.y0)}, ${pct(box.x1)}, ${pct(box.y1)}`),
+    ].join('\n')
+    : 'Translate this manga page.';
   return [
     { role: 'system', content: rules.join('\n') },
     {
       role: 'user',
       content: [
-        { type: 'text', text: strict ? 'Reply with ONLY the JSON array.' : 'Translate this manga page.' },
+        { type: 'text', text: strict ? 'Reply with ONLY the JSON array.' : ask },
         { type: 'image_url', image_url: image },
       ],
     },

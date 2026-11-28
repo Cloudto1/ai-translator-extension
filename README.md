@@ -136,10 +136,11 @@ E2E 测试会自动启动本地站点、在指定浏览器中加载扩展，覆�
 - 模型：任何兼容 OpenAI `chat/completions` 的服务，包括 DeepSeek、OpenAI、通义、Moonshot 以及自建网关。
 - 使用 DeepSeek 时注意：模型列表里的显示名 `DeepSeek-V4.1-Flash` 对应的 API 模型 ID 是 **`deepseek-flash`**，请填写 ID。
 - 整页翻译、划词和总结发送的是文本。漫画翻译还会把当前这一页的画面发给你配置的模型。模型不支持看图时，漫画翻译会停下来并提示。
+- 漫画翻译先在本机用内置的文字检测模型（[comic-text-and-bubble-detector](https://huggingface.co/ogkalu/comic-text-and-bubble-detector)，Apache-2.0，约 11MB）找出对白和旁白的位置，在图上标好号再发给模型，模型只需按号读字和翻译。检测在扩展的离屏页里用 onnxruntime-web 运行，为此申请了 `offscreen` 权限。检测失败时退回由模型自己估位置。第三方文件的来源和校验值见 `vendor/NOTICE.md`。
 
 ## 隐私
 
-- 仅在你主动触发翻译、总结或漫画翻译时，才会把对应文本或当前漫画画面发送到你配置的模型服务商。漫画画面不写入历史，也不保存在本机。
+- 仅在你主动触发翻译、总结或漫画翻译时，才会把对应文本或当前漫画画面发送到你配置的模型服务商。漫画画面不写入历史，也不保存在本机。找文字位置的检测在本机完成，不额外上传。
 - 插件自身不收集、不上报任何数据。API Key 存放在 `chrome.storage.sync`，翻译历史与 Token 统计存放在 `chrome.storage.local`，均只保存在本机浏览器中。
 - 注入网页的内容脚本拿不到 API Key：后台返回给它的设置里 Key 是空的，改配置、测连接、清缓存等特权操作也只接受来自扩展自己页面（弹窗 / 管理面板）的请求。
 - Base URL 校验拒绝「公网地址 + 明文 http」，避免 API Key 在网络上裸奔。

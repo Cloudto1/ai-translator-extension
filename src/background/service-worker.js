@@ -36,6 +36,64 @@ import {
   DEFAULT_CACHE_LIMIT,
 } from '../lib/cache.js';
 
+const DETECTOR_URL = 'src/offscreen/detector.html';
+const DETECTOR_IDLE_MS = 3 * 60 * 1000;
+let detectorReady = null;
+let detectorIdle = 0;
+
+/** 漫画文字检测跑在离屏页里：Service Worker 里不能动态加载 onnxruntime 的 wasm 胶水脚本 */
+async function ensureDetector() {
+  if (!detectorReady) {
+    detectorReady = (async () => {
+      try {
+        await chrome.offscreen.createDocument({
+          url: DETECTOR_URL,
+          reasons: [chrome.offscreen.Reason.WORKERS],
+          justification: '在本地运行漫画文字检测模型（WebAssembly）',
+        });
+      } catch (err) {
+        // Service Worker 重启后不知道离屏页还在，再建会报「只能有一个」
+        if (!/single offscreen|only a single/i.test(String(err?.message || err))) throw err;
+      }
+    })().catch((err) => {
+      detectorReady = null;
+      throw err;
+    });
+  }
+  await detectorReady;
+}
+
+function closeDetectorLater() {
+  clearTimeout(detectorIdle);
+  detectorIdle = setTimeout(() => {
+    detectorReady = null;
+    chrome.offscreen.closeDocument().catch(() => {});
+  }, DETECTOR_IDLE_MS);
+}
+
+/** 返回按阅读顺序编号的文字框和标好号的图；检测不可用时返回 null，退回让模型自己给坐标 */
+async function detectMangaText(image) {
+  try {
+    await ensureDetector();
+    clearTimeout(detectorIdle);
+    let res = null;
+    // 离屏页刚建好时脚本可能还没挂上监听，等一下再问
+    for (let i = 0; i < 20 && !res; i += 1) {
+      res = await chrome.runtime.sendMessage({ target: 'manga-detector', type: 'DETECT', image }).catch(() => null);
+      if (!res) await new Promise((r) => setTimeout(r, 100));
+    }
+    closeDetectorLater();
+    if (!res?.ok) {
+      console.warn('[AI翻译] 漫画文字检测失败：', res?.message || '离屏页无响应');
+      return null;
+    }
+    return res;
+  } catch (err) {
+    console.warn('[AI翻译] 漫画文字检测不可用：', err);
+    return null;
+  }
+}
+
 /** 单次批量翻译请求的条目数上限：内容脚本单轮最多收集 1500 处，留足余量即可。 */
 const MAX_TEXTS_PER_REQUEST = 5000;
 
@@ -429,8 +487,16 @@ chrome.runtime.onConnect.addListener((port) => {
           sourceLang: payload?.sourceLang,
           targetLang: payload?.targetLang,
         });
+        const detection = await detectMangaText(image);
+        if (controller.signal.aborted) {
+          const err = new Error('已取消。');
+          err.code = 'ABORTED';
+          throw err;
+        }
+        const boxes = detection?.boxes?.length ? detection.boxes : null;
         const outcome = await runMangaTranslation({
-          dataUrl: image,
+          dataUrl: boxes ? detection.marked : image,
+          boxes,
           sourceLang: pair.sourceLang,
           targetLang: pair.resolvedTarget,
           complete: (opts) => translateMangaImage(settings, { ...opts, signal: controller.signal }),

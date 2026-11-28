@@ -103,6 +103,16 @@ function draw(label){
   g.fillStyle='#111';
   g.font='28px sans-serif';
   g.fillText(label,72,145);
+  g.fillStyle='#fff';
+  g.beginPath();
+  g.ellipse(330,420,95,150,0,0,Math.PI*2);
+  g.fill(); g.stroke();
+  g.fillStyle='#111';
+  g.font='bold 30px sans-serif';
+  g.textAlign='center';
+  [['こんにちは',360],['元気ですか',310]].forEach(function(col){
+    [...col[0]].forEach(function(ch,i){ g.fillText(ch,col[1],320+i*38); });
+  });
   return c.toDataURL('image/png');
 }
 const img=document.getElementById('page');
@@ -119,6 +129,7 @@ let mockDelayMs = 0;
 let mangaMode = 'ok';
 let mangaCalls = 0;
 let mangaDelayMs = 0;
+let mangaBoxes = 0;
 
 async function handleMockApi(req, res) {
   if (req.url?.startsWith('/mock/delay')) {
@@ -133,7 +144,7 @@ async function handleMockApi(req, res) {
     if (mode) mangaMode = mode;
     if (params.has('delay')) mangaDelayMs = Number(params.get('delay')) || 0;
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ ok: true, mangaMode, mangaCalls }));
+    res.end(JSON.stringify({ ok: true, mangaMode, mangaCalls, mangaBoxes }));
     return;
   }
 
@@ -173,6 +184,24 @@ async function handleMockApi(req, res) {
     if (mangaMode === 'unsupported') {
       res.statusCode = 400;
       res.end(JSON.stringify({ error: { message: 'image_url is not supported by this model' } }));
+      return;
+    }
+    const system = String((body.messages || []).find((m) => m.role === 'system')?.content || '');
+    const numbered = system.match(/has (\d+) red boxes/);
+    mangaBoxes = numbered ? Number(numbered[1]) : 0;
+    if (numbered) {
+      const items = [];
+      for (let id = 1; id <= mangaBoxes; id += 1) {
+        items.push(id === 1
+          ? { id, type: 'dialogue', text: 'こんにちは元気ですか', translation: '你好' }
+          : { id, type: 'skip', text: '', translation: '' });
+      }
+      items.push({ id: 0, type: 'sfx', text: 'ドン', translation: '咚', note: '重物落地的声音', x: 0.62, y: 0.82, w: 0.2, h: 0.1 });
+      res.end(JSON.stringify({
+        model: body.model || 'mock-model',
+        choices: [{ message: { role: 'assistant', content: JSON.stringify(items) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 80, completion_tokens: 40, total_tokens: 120 },
+      }));
       return;
     }
     res.end(
@@ -1699,6 +1728,9 @@ async function main() {
     const tags = await page.locator('.ait-manga-tag').allTextContents();
     assert(tags.length === 1 && tags[0].includes('咚') && tags[0].includes('重物落地的声音'), `拟声词应贴一个带解读的小标注，实际 ${tags.join('|')}`);
     assert((await mangaCallCount()) === 1, '第一页应只请求一次');
+    const detected = (await (await fetch(`${baseUrl}/mock/manga-result`)).json()).mangaBoxes;
+    log(`  ↳ 本地检测出 ${detected} 个文字框`);
+    assert(detected > 0, '本地文字检测没有跑起来（离屏页、wasm 或模型加载失败），退回了让模型估坐标');
     await page.evaluate(() => {
       const node = document.querySelector('.ait-host')?.shadowRoot?.querySelector('.ait-manga-box');
       if (node) node.dataset.mark = 'stay';
@@ -1749,7 +1781,8 @@ async function main() {
   });
 
   await step('快速翻页只翻停下的那一页，旧页的慢请求不挡新页、也不画到新页上', async () => {
-    await fetch(`${baseUrl}/mock/manga-result?mode=ok&delay=2500`);
+    // 每页先在本地检测文字（约 1~2 秒）再请求模型。模型延迟设得比这长，才分得出新页有没有被旧页挡住
+    await fetch(`${baseUrl}/mock/manga-result?mode=ok&delay=4000`);
     try {
       const base = await mangaCallCount();
       for (const n of [5, 6, 7]) {
@@ -1757,21 +1790,22 @@ async function main() {
         await page.waitForTimeout(120);
       }
       await page.evaluate(() => window.__setMangaPage(8));
-      await waitFor(async () => (await mangaCallCount()) === base + 1, { label: '停下的页请求', timeout: 3000 });
+      await waitFor(async () => (await mangaCallCount()) === base + 1, { label: '停下的页请求', timeout: 4000 });
       await waitFor(async () => (await page.locator('.ait-manga-busy').count()) > 0, { label: '翻译中提示', timeout: 3000 });
-      await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '第八页译文', timeout: 6000 });
+      await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '第八页译文', timeout: 8000 });
       assert((await mangaCallCount()) === base + 1, '快速翻过的页不应发请求');
       assert((await page.locator('.ait-manga-busy').count()) === 0, '译好后翻译中提示应消失');
 
       await page.evaluate(() => window.__setMangaPage(9));
-      await waitFor(async () => (await mangaCallCount()) === base + 2, { label: '第九页请求', timeout: 3000 });
+      await waitFor(async () => (await mangaCallCount()) === base + 2, { label: '第九页请求', timeout: 4000 });
       await page.evaluate(() => window.__setMangaPage(10));
       const flippedAt = Date.now();
-      await waitFor(async () => (await mangaCallCount()) === base + 3, { label: '第十页请求', timeout: 2000 });
-      assert(Date.now() - flippedAt < 2000, '新页的请求被旧页挡住了');
-      await page.waitForTimeout(Math.max(0, flippedAt + 2200 - Date.now()));
+      await waitFor(async () => (await mangaCallCount()) === base + 3, { label: '第十页请求', timeout: 3500 });
+      assert(Date.now() - flippedAt < 3500, '新页的请求被旧页挡住了');
+      // 第九页的结果约在翻页后 4 秒回来，第十页的要到 6 秒以后
+      await page.waitForTimeout(Math.max(0, flippedAt + 4800 - Date.now()));
       assert((await page.locator('.ait-manga-box').count()) === 0, '第九页的结果不应画到第十页上');
-      await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '第十页译文', timeout: 6000 });
+      await waitFor(async () => (await mangaBoxTexts()).includes('你好'), { label: '第十页译文', timeout: 8000 });
     } finally {
       await fetch(`${baseUrl}/mock/manga-result?delay=0`);
     }
