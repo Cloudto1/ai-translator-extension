@@ -32,6 +32,8 @@
     RUN_TRANSLATE_SELECTION: 'RUN_TRANSLATE_SELECTION',
     RUN_MANGA_TRANSLATE: 'RUN_MANGA_TRANSLATE',
     CAPTURE_VIEWPORT: 'CAPTURE_VIEWPORT',
+    MANGA_WARMUP: 'MANGA_WARMUP',
+    MANGA_INPAINT: 'MANGA_INPAINT',
     CACHE_CLEARED: 'CACHE_CLEARED',
     GET_STATE: 'GET_STATE',
     GET_PAGE_STATUS: 'GET_PAGE_STATUS',
@@ -1525,6 +1527,10 @@
    * 贴片都从同一张成品上裁，相互重叠时内容一致，不会把别块的原文盖回来。
    */
   function composeMangaPage(lib, bitmap, regions) {
+    return drawMangaPlan(planMangaComposition(lib, bitmap, regions));
+  }
+
+  function planMangaComposition(lib, bitmap, regions) {
     const image = bitmap
       .getContext('2d', { willReadFrequently: true })
       .getImageData(0, 0, bitmap.width, bitmap.height);
@@ -1539,7 +1545,34 @@
       }
       return width;
     };
-    const plan = lib.planMangaPage(image, regions, { measure });
+    return { image, plan: lib.planMangaPage(image, regions, { measure }) };
+  }
+
+  /**
+   * 擦字后底下是画的地方，插值补出来是一团糊；交给后台的修复模型一块一块重画。
+   * 哪块失败就留着插值的结果，不影响出图。
+   */
+  async function inpaintMangaPlan(lib, plan, alive) {
+    for (const hole of plan.holes || []) {
+      if (!alive()) return;
+      const crop = lib.inpaintCrop(plan, hole);
+      if (!crop) continue;
+      const res = await sendMessage({
+        type: MSG.MANGA_INPAINT,
+        width: crop.width,
+        height: crop.height,
+        rgb: lib.bytesToBase64(crop.rgb),
+        mask: lib.bytesToBase64(crop.mask),
+      });
+      if (!res?.ok) {
+        console.warn('[AI翻译] 漫画补图失败：', res?.message || '后台无响应');
+        return;
+      }
+      lib.applyInpaint(plan, crop, lib.base64ToBytes(res.result));
+    }
+  }
+
+  function drawMangaPlan({ image, plan }) {
     if (!plan.items.length) return [];
     const work = document.createElement('canvas');
     work.width = plan.width;
@@ -1919,6 +1952,33 @@
     const job = { request: null, el, startedAt: Date.now() };
     mangaRequests.set(key, job);
     const showing = () => mangaOn && el.isConnected && mangaFp.get(el)?.key === key;
+    const prepare = (result) => {
+      const pageImage = bitmap.getContext('2d', { willReadFrequently: true })
+        .getImageData(0, 0, bitmap.width, bitmap.height);
+      const claimed = lib.claimBalloonSfx?.(pageImage, result?.regions || [], result?.sfx || [])
+        || { regions: result?.regions || [], sfx: result?.sfx || [] };
+      const composed = planMangaComposition(lib, bitmap, claimed.regions);
+      const tags = (claimed.sfx || []).map((item) => ({
+        text: item.text, translation: item.translation, note: item.note || '', x: item.x, y: item.y, w: item.w, h: item.h,
+      }));
+      return { composed, tags };
+    };
+    const build = (result) => {
+      const { composed, tags } = prepare(result);
+      return { patches: drawMangaPlan(composed), tags };
+    };
+    // 模型边写边画：写完几条就先把这几条嵌上去，不用等整页
+    let partial = null;
+    let partialTimer = 0;
+    let partialAt = 0;
+    let finished = false;
+    const paintPartial = () => {
+      partialTimer = 0;
+      if (finished || !partial || !showing()) return;
+      partialAt = Date.now();
+      const { patches, tags } = build(partial);
+      if (patches.length || tags.length) paintManga(el, { status: 'ok', patches, tags }, key);
+    };
     try {
       const settings = await getSettings();
       const packed = packCanvas(bitmap);
@@ -1927,17 +1987,20 @@
         image: packed.dataUrl,
         sourceLang: settings?.sourceLang,
         targetLang: settings?.targetLang,
+      }, {
+        onProgress: (data) => {
+          partial = data;
+          if (!partialTimer) partialTimer = window.setTimeout(paintPartial, Math.max(0, partialAt + 300 - Date.now()));
+        },
       });
       const result = await job.request.promise;
+      finished = true;
+      window.clearTimeout(partialTimer);
       if (!mangaOn) return;
-      const pageImage = bitmap.getContext('2d', { willReadFrequently: true })
-        .getImageData(0, 0, bitmap.width, bitmap.height);
-      const claimed = lib.claimBalloonSfx?.(pageImage, result?.regions || [], result?.sfx || [])
-        || { regions: result?.regions || [], sfx: result?.sfx || [] };
-      const patches = composeMangaPage(lib, bitmap, claimed.regions);
-      const tags = (claimed.sfx || []).map((item) => ({
-        text: item.text, translation: item.translation, note: item.note || '', x: item.x, y: item.y, w: item.w, h: item.h,
-      }));
+      const { composed, tags } = prepare(result);
+      if (composed.plan.items.length) await inpaintMangaPlan(lib, composed.plan, () => mangaOn);
+      if (!mangaOn) return;
+      const patches = drawMangaPlan(composed);
       if (!patches.length && !tags.length) {
         rememberManga(key, { status: 'empty', patches: [] });
         if (showing()) {
@@ -1962,6 +2025,8 @@
       toast(err?.message || '漫画翻译失败', 'error', 6000);
       stopManga({ announce: false });
     } finally {
+      finished = true;
+      window.clearTimeout(partialTimer);
       if (mangaRequests.get(key) === job) {
         mangaRequests.delete(key);
         // 腾出名额，等着的页可以发了
@@ -2078,6 +2143,7 @@
       return;
     }
     mangaOn = true;
+    sendMessage({ type: MSG.MANGA_WARMUP });
     mangaFoundSurface = false;
     mangaMissingToast = false;
     mangaFresh = true;

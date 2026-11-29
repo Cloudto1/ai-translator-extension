@@ -1744,6 +1744,38 @@ async function main() {
     await popup.close().catch(() => {});
   });
 
+  await step('擦字后底下是画的洞交给离屏页的 MI-GAN 补', async () => {
+    const popup = await ctx.newPage();
+    await popup.goto(`chrome-extension://${extensionId}/src/popup/popup.html`);
+    const res = await popup.evaluate(async () => {
+      const W = 64;
+      const n = W * W;
+      const rgb = new Uint8Array(3 * n).fill(90);
+      const mask = new Uint8Array(n).fill(255);
+      // 扩展送来的洞已经用插值补过一层底，这里也给一个偏亮的近似底色
+      for (let y = 24; y < 40; y += 1) {
+        for (let x = 24; x < 40; x += 1) {
+          const i = y * W + x;
+          mask[i] = 0;
+          rgb[i] = 120;
+          rgb[n + i] = 120;
+          rgb[2 * n + i] = 120;
+        }
+      }
+      const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+      const started = Date.now();
+      const out = await chrome.runtime.sendMessage({ type: 'MANGA_INPAINT', width: W, height: W, rgb: b64(rgb), mask: b64(mask) });
+      if (!out?.ok) return { ok: false, message: out?.message };
+      const result = Uint8Array.from(atob(out.result), (c) => c.charCodeAt(0));
+      return { ok: true, length: result.length, center: result[32 * W + 32], ms: Date.now() - started };
+    });
+    await popup.close().catch(() => {});
+    assert(res.ok, `补图失败：${res.message}`);
+    log(`  ↳ 补一块 64×64 用了 ${res.ms}ms（含加载模型）`);
+    assert(res.length === 3 * 64 * 64, `补图结果尺寸不对：${res.length}`);
+    assert(Math.abs(res.center - 90) < 30, `洞里应补成接近四周的灰，实际亮度 ${res.center}`);
+  });
+
   await step('再点一次漫画翻译会去掉译文，再次打开命中缓存', async () => {
     async function clickManga() {
       const popup = await ctx.newPage();

@@ -71,18 +71,23 @@ function closeDetectorLater() {
   }, DETECTOR_IDLE_MS);
 }
 
+async function askDetector(message) {
+  await ensureDetector();
+  clearTimeout(detectorIdle);
+  let res = null;
+  // 离屏页刚建好时脚本可能还没挂上监听，等一下再问
+  for (let i = 0; i < 20 && !res; i += 1) {
+    res = await chrome.runtime.sendMessage({ target: 'manga-detector', ...message }).catch(() => null);
+    if (!res) await new Promise((r) => setTimeout(r, 100));
+  }
+  closeDetectorLater();
+  return res;
+}
+
 /** 返回按阅读顺序编号的文字框和标好号的图；检测不可用时返回 null，退回让模型自己给坐标 */
 async function detectMangaText(image) {
   try {
-    await ensureDetector();
-    clearTimeout(detectorIdle);
-    let res = null;
-    // 离屏页刚建好时脚本可能还没挂上监听，等一下再问
-    for (let i = 0; i < 20 && !res; i += 1) {
-      res = await chrome.runtime.sendMessage({ target: 'manga-detector', type: 'DETECT', image }).catch(() => null);
-      if (!res) await new Promise((r) => setTimeout(r, 100));
-    }
-    closeDetectorLater();
+    const res = await askDetector({ type: 'DETECT', image });
     if (!res?.ok) {
       console.warn('[AI翻译] 漫画文字检测失败：', res?.message || '离屏页无响应');
       return null;
@@ -330,6 +335,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return undefined;
   }
 
+  if (type === MSG.MANGA_WARMUP) {
+    ensureDetector().then(closeDetectorLater, () => {});
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (type === MSG.MANGA_INPAINT) {
+    const { width, height, rgb, mask } = msg;
+    askDetector({ type: 'INPAINT', width, height, rgb, mask })
+      .then((res) => sendResponse(res?.ok ? res : { ok: false, message: res?.message || '离屏页无响应' }))
+      .catch((err) => sendResponse({ ok: false, ...errorPayload(err) }));
+    return true;
+  }
+
   if (type === MSG.CAPTURE_VIEWPORT) {
     const windowId = sender?.tab?.windowId;
     if (windowId == null) {
@@ -500,6 +519,7 @@ chrome.runtime.onConnect.addListener((port) => {
           sourceLang: pair.sourceLang,
           targetLang: pair.resolvedTarget,
           complete: (opts) => translateMangaImage(settings, { ...opts, signal: controller.signal }),
+          onPartial: (partial) => post({ id, type: 'PROGRESS', data: partial }),
         });
         if (outcome.action !== 'ok') {
           const err = new Error(outcome.message || '漫画翻译失败');

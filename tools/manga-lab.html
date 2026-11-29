@@ -6,10 +6,12 @@
 <script type="module">
 import * as ort from '../vendor/ort/ort.wasm.min.mjs';
 import { createDetector } from '../src/offscreen/detect-core.js';
+import { createInpainter } from '../src/offscreen/inpaint-core.js';
 
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.wasmPaths = new URL('../vendor/ort/', location.href).href;
 const detect = createDetector(ort, new URL('../vendor/manga-detector/detector-v4-s_int8.onnx', location.href).href);
+const inpaint = createInpainter(ort, new URL('../vendor/migan/migan_pipeline_v2.onnx', location.href).href);
 
 function load(src) {
   return new Promise((resolve, reject) => {
@@ -35,9 +37,14 @@ window.labPrepare = async (src, crop, scale) => {
 
 window.labDetect = (src) => detect(src);
 
-/** composeSource 是从 content.js 原样取出的 MANGA_FONT 和 composeMangaPage */
-window.labCompose = async (src, regions, sfx, composeSource) => {
-  const composeMangaPage = new Function(`${composeSource}\nreturn composeMangaPage;`)();
+/**
+ * composeSource 是从 content.js 原样取出的 MANGA_FONT 和整页嵌字那几个函数。
+ * inpaint 时和扩展一样：擦字后底下是画的洞先交给 MI-GAN 补，再画字。
+ */
+window.labCompose = async (src, regions, sfx, composeSource, inpaintHoles = false) => {
+  const { planMangaComposition, drawMangaPlan } = new Function(
+    `${composeSource}\nreturn { planMangaComposition, drawMangaPlan };`,
+  )();
   const lib = globalThis.__AIT_LIBS__.manga;
   const img = await load(src);
   const bitmap = document.createElement('canvas');
@@ -45,16 +52,29 @@ window.labCompose = async (src, regions, sfx, composeSource) => {
   bitmap.height = img.naturalHeight;
   const bctx = bitmap.getContext('2d', { willReadFrequently: true });
   bctx.drawImage(img, 0, 0);
+  const t0 = performance.now();
   const pageImage = bctx.getImageData(0, 0, bitmap.width, bitmap.height);
   const claimed = lib.claimBalloonSfx(pageImage, regions, sfx);
-  const patches = composeMangaPage(lib, bitmap, claimed.regions);
+  const composed = planMangaComposition(lib, bitmap, claimed.regions);
+  let inpaintMs = 0;
+  const holes = composed.plan.holes.length;
+  if (inpaintHoles) {
+    const t1 = performance.now();
+    for (const hole of composed.plan.holes) {
+      const crop = lib.inpaintCrop(composed.plan, hole);
+      if (crop) lib.applyInpaint(composed.plan, crop, await inpaint(crop));
+    }
+    inpaintMs = Math.round(performance.now() - t1);
+  }
+  const patches = drawMangaPlan(composed);
+  const ms = Math.round(performance.now() - t0);
   const out = document.createElement('canvas');
   out.width = bitmap.width;
   out.height = bitmap.height;
   const octx = out.getContext('2d');
   octx.drawImage(bitmap, 0, 0);
   for (const p of patches) octx.drawImage(p.canvas, p.x * out.width, p.y * out.height);
-  return out.toDataURL('image/png');
+  return { url: out.toDataURL('image/png'), ms, inpaintMs, holes, size: `${bitmap.width}x${bitmap.height}` };
 };
 window.labReady = true;
 </script>

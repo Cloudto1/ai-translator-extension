@@ -345,7 +345,7 @@ export async function translateTexts(settings, texts, opts = {}) {
 }
 
 /** 把一页漫画图发给视觉模型。重试策略由 runMangaTranslation 决定。 */
-export async function translateMangaImage(settings, { dataUrl, boxes, sourceLang, targetLang, strict, detail, maxTokens, signal }) {
+export async function translateMangaImage(settings, { dataUrl, boxes, sourceLang, targetLang, strict, detail, maxTokens, onDelta, signal }) {
   const messages = buildMangaMessages({ dataUrl, boxes, targetLang, sourceLang, strict, detail });
   return chatCompletion({
     apiKey: settings.apiKey,
@@ -354,7 +354,8 @@ export async function translateMangaImage(settings, { dataUrl, boxes, sourceLang
     messages,
     temperature: 0.2,
     maxTokens,
-    stream: false,
+    stream: Boolean(onDelta),
+    onDelta,
     disableThinking: settings.disableThinking !== false,
     signal,
   });

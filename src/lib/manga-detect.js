@@ -77,12 +77,21 @@ export function readDetections({ labels, boxes, scores }, width, height, { minSc
   return kept;
 }
 
+/** 两个框之间的空隙（按像素比例，aspect = 宽/高），不超过两框较短边的 0.6 倍算挨着 */
+function adjacent(a, b, aspect) {
+  const gapX = Math.max(0, Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1)) * aspect;
+  const gapY = Math.max(0, Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1));
+  const side = (box) => Math.min((box.x1 - box.x0) * aspect, box.y1 - box.y0);
+  return Math.max(gapX, gapY) <= Math.min(side(a), side(b)) * 0.6;
+}
+
 /**
  * 只留文字框，挂上包住它的气泡，按日漫阅读顺序编号（右页先于左页；同一行从右到左，再往下）。
- * 同一个气泡里的几块字合成一个框：一个气泡一句话，模型不会把半句译文对到别的号上。
- * 返回 [{ id, kind, x0, y0, x1, y1, bubble }]，id 从 1 开始。
+ * 同一个气泡里挨着的几块字合成一个框：一个气泡一句话，模型不会把半句译文对到别的号上。
+ * 气泡框里有几块离得远的字，多半是模型把几个相邻气泡圈成了一个，这几块各自排版、不挂气泡。
+ * aspect 是原图宽高比。返回 [{ id, kind, x0, y0, x1, y1, bubble }]，id 从 1 开始。
  */
-export function orderTextBoxes(detections, { spread = false } = {}) {
+export function orderTextBoxes(detections, { spread = false, aspect = 1 } = {}) {
   const bubbles = detections.filter((det) => det.kind === 'bubble');
   const byBubble = new Map();
   const texts = [];
@@ -97,14 +106,6 @@ export function orderTextBoxes(detections, { spread = false } = {}) {
         owner = candidate;
       }
     }
-    const merged = owner && byBubble.get(owner);
-    if (merged) {
-      merged.x0 = Math.min(merged.x0, det.x0);
-      merged.y0 = Math.min(merged.y0, det.y0);
-      merged.x1 = Math.max(merged.x1, det.x1);
-      merged.y1 = Math.max(merged.y1, det.y1);
-      continue;
-    }
     const box = {
       kind: det.kind,
       x0: det.x0,
@@ -113,8 +114,32 @@ export function orderTextBoxes(detections, { spread = false } = {}) {
       y1: det.y1,
       bubble: owner ? { x0: owner.x0, y0: owner.y0, x1: owner.x1, y1: owner.y1 } : null,
     };
-    if (owner) byBubble.set(owner, box);
-    texts.push(box);
+    if (owner) {
+      if (!byBubble.has(owner)) byBubble.set(owner, []);
+      byBubble.get(owner).push(box);
+    } else {
+      texts.push(box);
+    }
+  }
+  for (const group of byBubble.values()) {
+    const clusters = group.map((box) => ({ ...box }));
+    for (let merged = true; merged;) {
+      merged = false;
+      for (let i = 0; i < clusters.length && !merged; i += 1) {
+        for (let j = i + 1; j < clusters.length && !merged; j += 1) {
+          if (!adjacent(clusters[i], clusters[j], aspect)) continue;
+          const [a, b] = [clusters[i], clusters[j]];
+          a.x0 = Math.min(a.x0, b.x0);
+          a.y0 = Math.min(a.y0, b.y0);
+          a.x1 = Math.max(a.x1, b.x1);
+          a.y1 = Math.max(a.y1, b.y1);
+          clusters.splice(j, 1);
+          merged = true;
+        }
+      }
+    }
+    if (clusters.length > 1) for (const box of clusters) box.bubble = null;
+    texts.push(...clusters);
   }
   const pageOf = (box) => (spread && (box.x0 + box.x1) / 2 < 0.5 ? 1 : 0);
   const sorted = texts.sort((a, b) => {

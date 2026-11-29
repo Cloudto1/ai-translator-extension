@@ -2,8 +2,9 @@
  * 漫画嵌字本地调试：截图 → 本地检测标号 → 真实模型翻译 → 擦字嵌字 → 存成图。
  * 模型回复按图片缓存在 tests/.artifacts/lab/，之后只调排版时不再请求模型（加 --fresh 重新请求）。
  *
- *   node --env-file=.env tools/manga-lab.mjs <截图...> [--crop=x0,y0,x1,y1] [--scale=2] [--fresh]
+ *   node --env-file=.env tools/manga-lab.mjs <截图...> [--crop=x0,y0,x1,y1] [--scale=2] [--fresh] [--compare]
  *
+ * -out 和扩展一样会用 MI-GAN 补底；--compare 另出一张只靠插值补底的 -plain 对比。
  * 需要 .env 里的 AIT_API_KEY / AIT_BASE_URL / AIT_MODEL。只在本机用，不进扩展。
  */
 import { createServer } from 'node:http';
@@ -24,6 +25,7 @@ const files = args.filter((a) => !a.startsWith('--'));
 const crop = flag('crop') ? flag('crop').split(',').map(Number) : null;
 const scale = Number(flag('scale') || 2);
 const fresh = args.includes('--fresh');
+const compare = args.includes('--compare');
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
 const server = createServer((req, res) => {
@@ -62,6 +64,7 @@ try {
     const name = basename(file, extname(file));
     const src = `data:image/png;base64,${readFileSync(file).toString('base64')}`;
     const pageUrl = await page.evaluate(([s, c, k]) => window.labPrepare(s, c, k), [src, crop, scale]);
+    writeFileSync(resolve(outDir, `${name}-in.png`), Buffer.from(pageUrl.split(',')[1], 'base64'));
     const t0 = Date.now();
     const { boxes, marked } = await page.evaluate((s) => window.labDetect(s), pageUrl);
     console.log(`${name}: 检测 ${boxes.length} 个框，${Date.now() - t0}ms`);
@@ -84,12 +87,17 @@ try {
       writeFileSync(cacheFile, JSON.stringify(outcome, null, 2));
     }
     for (const r of outcome.regions || []) console.log(`  [${r.type}] ${r.text} → ${r.translation}`);
-    const done = await page.evaluate(
-      ([s, r, x, c]) => window.labCompose(s, r, x, c),
-      [pageUrl, outcome.regions || [], outcome.sfx || [], composeSource],
-    );
-    writeFileSync(resolve(outDir, `${name}-out.png`), Buffer.from(done.split(',')[1], 'base64'));
-    console.log(`  → tests/.artifacts/lab/${name}-out.png`);
+    const runs = compare ? [['out', true], ['plain', false]] : [['out', true]];
+    for (const [suffix, inpaint] of runs) {
+      const done = await page.evaluate(
+        ([s, r, x, c, k]) => window.labCompose(s, r, x, c, k),
+        [pageUrl, outcome.regions || [], outcome.sfx || [], composeSource, inpaint],
+      );
+      const fix = inpaint ? `，其中 MI-GAN 补 ${done.holes} 处 ${done.inpaintMs}ms` : '，不补图';
+      console.log(`  擦字排版 ${done.ms}ms${fix}（${done.size}）`);
+      writeFileSync(resolve(outDir, `${name}-${suffix}.png`), Buffer.from(done.url.split(',')[1], 'base64'));
+      console.log(`  → tests/.artifacts/lab/${name}-${suffix}.png`);
+    }
   }
 } finally {
   await browser.close();

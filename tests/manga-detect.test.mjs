@@ -65,17 +65,28 @@ test('文字框编号：挂上包住它的气泡；跨页图右页先读，同�
   assert.equal(ordered[1].bubble, null);
 });
 
-test('文字框编号：同一个气泡里的几块字合成一个框', () => {
+test('文字框编号：同一个气泡里挨着的几块字合成一个框', () => {
   const box = (kind, x0, y0, x1, y1) => ({ kind, score: 0.9, x0, y0, x1, y1 });
   const ordered = orderTextBoxes([
     box('bubble', 0.5, 0.1, 0.8, 0.5),
-    box('text_bubble', 0.7, 0.15, 0.75, 0.4),
-    box('text_bubble', 0.55, 0.2, 0.6, 0.45),
+    box('text_bubble', 0.67, 0.15, 0.72, 0.4),
+    box('text_bubble', 0.6, 0.2, 0.65, 0.45),
     box('text_free', 0.1, 0.1, 0.2, 0.2),
   ]);
   assert.equal(ordered.length, 2);
   const merged = ordered.find((b) => b.bubble);
-  assert.deepEqual([merged.x0, merged.y0, merged.x1, merged.y1], [0.55, 0.15, 0.75, 0.45]);
+  assert.deepEqual([merged.x0, merged.y0, merged.x1, merged.y1], [0.6, 0.15, 0.72, 0.45]);
+});
+
+test('文字框编号：气泡框里离得远的几块字是几个气泡，各排各的、不挂气泡', () => {
+  const box = (kind, x0, y0, x1, y1) => ({ kind, score: 0.9, x0, y0, x1, y1 });
+  const ordered = orderTextBoxes([
+    box('bubble', 0.3, 0.1, 0.8, 0.5),
+    box('text_bubble', 0.7, 0.15, 0.75, 0.4),
+    box('text_bubble', 0.35, 0.2, 0.4, 0.45),
+  ]);
+  assert.equal(ordered.length, 2);
+  assert.ok(ordered.every((b) => b.bubble === null));
 });
 
 const BOXES = [

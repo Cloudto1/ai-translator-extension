@@ -21,6 +21,10 @@ import {
   mangaCacheSuffix,
   runMangaTranslation,
   planMangaRequests,
+  inpaintCrop,
+  applyInpaint,
+  bytesToBase64,
+  base64ToBytes,
 } from '../src/lib/manga.js';
 
 test('跟随调度：刚停下的页先等一会，停够了才发请求', () => {
@@ -203,6 +207,17 @@ function solidImage(width, height, r, g, b) {
   };
 }
 
+/** 画一个像「田」字的细笔画方块字，笔画 3 像素 */
+function glyphAt(image, x, y, size, v) {
+  const s = 3;
+  image.fill(x, y, x + size, y + s, v, v, v);
+  image.fill(x, y + size - s, x + size, y + size, v, v, v);
+  image.fill(x, y + Math.floor(size / 2) - 1, x + size, y + Math.floor(size / 2) + 2, v, v, v);
+  image.fill(x, y, x + s, y + size, v, v, v);
+  image.fill(x + size - s, y, x + size, y + size, v, v, v);
+  image.fill(x + Math.floor(size / 2) - 1, y, x + Math.floor(size / 2) + 2, y + size, v, v, v);
+}
+
 function lumOf(data, width, x, y) {
   const i = (y * width + x) * 4;
   return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
@@ -322,7 +337,225 @@ test('layoutMangaVertical 竖排从右往左，省略号横躺，逗号靠右上
   assert.ok(comma.x > before.x, '逗号应该靠在格子右上');
   for (const line of layout.lines) assert.ok(!/^[，。！？、…]/.test(line.text), `列首是标点 ${line.text}`);
   for (let i = 1; i < layout.lines.length; i += 1) assert.ok(layout.lines[i].x < layout.lines[i - 1].x);
-  for (const glyph of layout.glyphs) assert.ok(glyph.y - layout.font / 2 >= 10 && glyph.y + layout.font / 2 <= 130);
+  for (const glyph of layout.glyphs) {
+    assert.ok(glyph.y - layout.font / 2 >= 10 - 1e-6 && glyph.y + layout.font / 2 <= 130 + 1e-6);
+  }
+});
+
+test('竖排在最大字号偏大时取略小一档留白，不盲目撑满', () => {
+  const area = {
+    top: 0, bottom: 300, cx: 50, cy: 150, wide: { L: 0, R: 100 }, span: () => ({ L: 0, R: 100 }),
+  };
+  const layout = layoutMangaVertical({
+    area,
+    text: '是我奇怪吗……？',
+    minFont: 10,
+    maxFont: 50,
+  });
+  assert.ok(layout?.vertical);
+  // 旧评分会贴近能塞下的最大号（约 48）；应落在最大可排字号的八成左右
+  assert.ok(layout.font <= 42, `字号过大 ${layout.font}`);
+  assert.ok(layout.font >= 28, `字号过小 ${layout.font}`);
+});
+
+test('渐变气泡里的字整句擦掉，下半截灰底上的字也不留', () => {
+  const image = solidImage(200, 300, 120, 120, 120);
+  image.fill(40, 20, 160, 280, 0, 0, 0);
+  // 气泡上白下灰
+  for (let y = 22; y < 278; y += 1) {
+    const v = Math.round(255 - ((y - 22) / 256) * 90);
+    image.fill(42, y, 158, y + 1, v, v, v);
+  }
+  for (const top of [60, 90, 170, 200]) glyphAt(image, 90, top, 18, 15);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue', text: '血出てる', translation: '出血了', detected: true,
+    x: 86 / 200, y: 56 / 300, w: 24 / 200, h: 188 / 300,
+    bubble: { x0: 42 / 200, y0: 22 / 300, x1: 158 / 200, y1: 278 / 300 },
+  }]);
+  assert.equal(plan.items.length, 1);
+  for (const y of [69, 99, 179, 209]) {
+    const before = lumOf(image.data, 200, 70, y);
+    const after = lumOf(plan.data, 200, 99, y);
+    assert.ok(Math.abs(after - before) < 25, `y=${y} 字没擦干净或底色不对：${after.toFixed(0)}，旁边底色 ${before.toFixed(0)}`);
+  }
+});
+
+test('深色画面上的白字擦掉后补成深色，不被旁边的白边糊成灰', () => {
+  const image = solidImage(200, 300, 255, 255, 255);
+  // 左边是上浅下深的深色渐变画面，文字框右边紧贴着白色格子边
+  for (let y = 0; y < 300; y += 1) {
+    const v = Math.round(100 - (y / 300) * 85);
+    image.fill(0, y, 131, y + 1, v, v, v);
+  }
+  for (const top of [80, 110, 140, 170]) glyphAt(image, 108, top, 18, 250);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue', text: '言えない', translation: '说不出口', detected: true,
+    x: 104 / 200, y: 74 / 300, w: 26 / 200, h: 120 / 300,
+  }]);
+  for (const y of [89, 119, 149, 179]) {
+    const around = lumOf(image.data, 200, 95, y);
+    // 紧贴白边的最后几像素难免混一点；字的主体要补成深色
+    for (let x = 104; x <= 120; x += 1) {
+      const after = lumOf(plan.data, 200, x, y);
+      assert.ok(after < around + 35, `(${x},${y}) 补出来太亮（糊成灰）：${after.toFixed(0)}，旁边 ${around.toFixed(0)}`);
+    }
+  }
+});
+
+test('底下是画的字留出补图的洞：只含擦掉的笔画，裁块带一圈画面；纯色底不出洞', () => {
+  const image = solidImage(200, 300, 255, 255, 255);
+  for (let y = 0; y < 300; y += 1) {
+    const v = Math.round(100 - (y / 300) * 85);
+    image.fill(0, y, 131, y + 1, v, v, v);
+  }
+  for (const top of [80, 110, 140, 170]) glyphAt(image, 108, top, 18, 250);
+  const region = {
+    type: 'dialogue', text: '言えない', translation: '说不出口', detected: true,
+    x: 104 / 200, y: 74 / 300, w: 26 / 200, h: 120 / 300,
+  };
+  const plan = planMangaPage(image, [region]);
+  assert.equal(plan.holes.length, 1);
+  const crop = inpaintCrop(plan, plan.holes[0]);
+  assert.ok(crop.x0 < 104 && crop.y0 < 74 && crop.x0 + crop.width > 130 && crop.y0 + crop.height > 194);
+  // 笔画在洞里，文字框外的画面不在
+  const at = (x, y) => crop.mask[(y - crop.y0) * crop.width + (x - crop.x0)];
+  assert.equal(at(109, 89), 0);
+  assert.equal(at(60, 150), 255);
+
+  const flat = solidImage(200, 300, 255, 255, 255);
+  for (const top of [80, 110, 140, 170]) glyphAt(flat, 108, top, 18, 0);
+  assert.equal(planMangaPage(flat, [region]).holes.length, 0);
+});
+
+test('补图结果只贴进洞里；四周是黑白画时去掉模型补出的颜色', () => {
+  const plan = { width: 4, height: 1, data: new Uint8ClampedArray(16).fill(100), items: [], holes: [] };
+  const hole = { x0: 1, y0: 0, w: 2, h: 1, mask: Uint8Array.from([1, 0]) };
+  const crop = inpaintCrop(plan, hole);
+  assert.deepEqual([crop.x0, crop.width, crop.height], [0, 4, 1]);
+  assert.deepEqual([...crop.mask], [255, 0, 255, 255]);
+  // 模型在洞里补了橙色，洞外也改了
+  const result = Uint8Array.from([9, 230, 9, 9, 9, 120, 9, 9, 9, 20, 9, 9]);
+  assert.equal(applyInpaint(plan, crop, result), true);
+  const px = (x) => [...plan.data.slice(x * 4, x * 4 + 3)];
+  assert.deepEqual(px(0), [100, 100, 100]);
+  assert.deepEqual(px(2), [100, 100, 100]);
+  const l = Math.round(0.299 * 230 + 0.587 * 120 + 0.114 * 20);
+  assert.deepEqual(px(1), [l, l, l]);
+
+  // 彩色画面保留模型给的颜色
+  const color = { width: 2, height: 1, data: Uint8ClampedArray.from([200, 40, 40, 255, 0, 0, 0, 255]), items: [], holes: [] };
+  const c = inpaintCrop(color, { x0: 1, y0: 0, w: 1, h: 1, mask: Uint8Array.from([1]) });
+  applyInpaint(color, c, Uint8Array.from([0, 190, 0, 50, 0, 60]));
+  assert.deepEqual([...color.data.slice(4, 7)], [190, 50, 60]);
+  // 尺寸对不上的结果不贴
+  assert.equal(applyInpaint(color, c, new Uint8Array(3)), false);
+});
+
+test('像素 base64 往返不变', () => {
+  const bytes = new Uint8Array(100003);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = (i * 37) & 255;
+  assert.deepEqual(base64ToBytes(bytesToBase64(bytes)), bytes);
+});
+
+test('气泡里的竖排译文上下居中，不贴着顶', () => {
+  const image = solidImage(200, 300, 120, 120, 120);
+  image.fill(40, 20, 160, 280, 0, 0, 0);
+  image.fill(42, 22, 158, 278, 255, 255, 255);
+  image.fill(94, 130, 106, 170, 15, 15, 15);
+  const plan = planMangaPage(image, [{
+    type: 'dialogue', text: 'え', translation: '诶', detected: true,
+    x: 90 / 200, y: 126 / 300, w: 20 / 200, h: 48 / 300,
+    bubble: { x0: 42 / 200, y0: 22 / 300, x1: 158 / 200, y1: 278 / 300 },
+  }]);
+  const [item] = plan.items;
+  const spots = item.vertical ? item.glyphs : item.lines;
+  const ys = spots.map((s) => s.y);
+  const mid = (Math.min(...ys) + Math.max(...ys)) / 2;
+  assert.ok(Math.abs(mid - 150) < 15, `没居中：中心 y=${mid.toFixed(0)}，气泡中心 150`);
+});
+
+test('检测气泡里的短对白字号贴近原文，不因放大系数撑满大气泡', () => {
+  const W = 1400;
+  const H = 900;
+  const image = solidImage(W, H, 40, 40, 40);
+  image.fill(900, 200, 1200, 700, 0, 0, 0);
+  image.fill(910, 210, 1190, 690, 255, 255, 255);
+  image.fill(1020, 280, 1080, 580, 15, 15, 15);
+  const rect = { x0: 1020, y0: 280, x1: 1080, y1: 580 };
+  const text = '俺が変なのか……？';
+  const translation = '是我奇怪吗……？';
+  const plan = planMangaPage(image, [{
+    type: 'dialogue',
+    text,
+    translation,
+    detected: true,
+    x: rect.x0 / W,
+    y: rect.y0 / H,
+    w: (rect.x1 - rect.x0) / W,
+    h: (rect.y1 - rect.y0) / H,
+    bubble: { x0: 910 / W, y0: 210 / H, x1: 1190 / W, y1: 690 / H },
+  }]);
+  assert.equal(plan.items.length, 1);
+  const chars = Math.max(
+    [...text.replace(/\s+/g, '')].length,
+    [...translation.replace(/\s+/g, '')].length,
+  );
+  const rw = rect.x1 - rect.x0;
+  const rh = rect.y1 - rect.y0;
+  const glyph = Math.min(Math.sqrt((rw * rh) / chars), Math.min(rw, rh)) * 0.9;
+  // 旧逻辑 grow=1.2 会到约 48；应不超过原文字号
+  assert.ok(plan.items[0].font <= glyph * 1.02 + 0.5, `字号过大 ${plan.items[0].font}，原文约 ${glyph.toFixed(1)}`);
+});
+
+test('竖排列距要留出两侧描边，相邻两列不能压在一起', () => {
+  // 画面独白描边约 font×0.18，两列各一侧加起来 0.36，列距至少约 1.45
+  const area = {
+    top: 0, bottom: 200, cx: 100, cy: 100, wide: { L: 0, R: 200 }, span: () => ({ L: 0, R: 200 }),
+  };
+  const layout = layoutMangaVertical({
+    area,
+    text: '竟然说梦到外滨小姐的色情梦境而惊醒！！',
+    minFont: 12,
+    maxFont: 30,
+  });
+  assert.ok(layout?.vertical);
+  assert.ok(layout.lines.length >= 2, '应分成多列');
+  for (let i = 1; i < layout.lines.length; i += 1) {
+    const gap = (layout.lines[i - 1].x - layout.lines[i].x) / layout.font;
+    assert.ok(gap >= 1.45 - 1e-6, `列距过紧 ${gap.toFixed(3)}`);
+  }
+});
+
+test('竖排字距要留出描边空隙，同一列正文字不能叠在一起', () => {
+  // 描边约 font×0.18，pitch 至少约 1.28 才不会糊成一块
+  const area = {
+    top: 10, bottom: 420, cx: 80, cy: 215, wide: { L: 20, R: 140 }, span: () => ({ L: 20, R: 140 }),
+  };
+  const layout = layoutMangaVertical({
+    area,
+    text: '糟了要是不适应这个世界的话会交不到朋友的',
+    minFont: 12,
+    maxFont: 36,
+  });
+  assert.ok(layout?.vertical);
+  const corner = new Set('，。、！？');
+  const columns = new Map();
+  for (const glyph of layout.glyphs) {
+    if (corner.has(glyph.ch)) continue;
+    const key = Math.round(glyph.x);
+    if (!columns.has(key)) columns.set(key, []);
+    columns.get(key).push(glyph);
+  }
+  let checked = 0;
+  for (const col of columns.values()) {
+    col.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < col.length; i += 1) {
+      const pitch = (col[i].y - col[i - 1].y) / layout.font;
+      assert.ok(pitch >= 1.28 - 1e-6, `字距过紧 ${pitch.toFixed(3)}（${col[i - 1].ch}${col[i].ch}）`);
+      checked += 1;
+    }
+  }
+  assert.ok(checked >= 8, '应检查到足够多的正文字距');
 });
 
 test('planMangaPage 原文是横排的（框又扁又宽），译文仍横排', () => {

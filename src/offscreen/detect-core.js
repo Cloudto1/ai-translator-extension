@@ -19,7 +19,7 @@ export function createDetector(ort, modelUrl) {
     return sessionPromise;
   }
 
-  return async function detect(dataUrl) {
+  async function detect(dataUrl) {
     const session = await getSession();
     const { canvas, ctx } = await decode(dataUrl);
     const W = canvas.width;
@@ -34,12 +34,14 @@ export function createDetector(ort, modelUrl) {
       W,
       H,
     );
-    const boxes = orderTextBoxes(detections, { spread: W > H * 1.2 });
+    const boxes = orderTextBoxes(detections, { spread: W > H * 1.2, aspect: W / H });
     if (!boxes.length) return { boxes, marked: '' };
     drawMarks(canvas, ctx, boxes);
     const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
     return { boxes, marked: await blobToDataUrl(blob) };
-  };
+  }
+  detect.warm = () => getSession().then(() => {}, () => {});
+  return detect;
 }
 
 async function decode(dataUrl) {

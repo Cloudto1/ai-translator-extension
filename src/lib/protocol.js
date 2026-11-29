@@ -22,6 +22,10 @@ export const MSG = Object.freeze({
   RUN_MANGA_TRANSLATE: 'RUN_MANGA_TRANSLATE',
   // 内容脚本请求截取它所在的标签页，后台只截发送者自己的窗口
   CAPTURE_VIEWPORT: 'CAPTURE_VIEWPORT',
+  // 内容脚本开启漫画翻译时让后台先把文字检测模型加载好
+  MANGA_WARMUP: 'MANGA_WARMUP',
+  // 内容脚本把擦字后底下是画的一块交给后台的修复模型补，一次一块
+  MANGA_INPAINT: 'MANGA_INPAINT',
   // popup -> background（由后台转发到标签页，必要时自动注入内容脚本）
   RUN_ON_TAB: 'RUN_ON_TAB',
   PING: 'PING',

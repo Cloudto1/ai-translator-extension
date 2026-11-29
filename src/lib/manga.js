@@ -107,6 +107,42 @@ function extractJsonArray(raw) {
   }
 }
 
+/** 流式输出到一半时，取出数组里已经写完整的条目，拼回一个 JSON 数组字符串 */
+export function completedMangaItems(raw) {
+  const text = String(raw || '');
+  const start = text.indexOf('[');
+  if (start < 0) return '[]';
+  const done = [];
+  let depth = 0;
+  let from = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = start + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      if (depth === 0) from = i;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && from >= 0) {
+        done.push(text.slice(from, i + 1));
+        from = -1;
+      }
+    } else if (ch === ']' && depth === 0) {
+      break;
+    }
+  }
+  return `[${done.join(',')}]`;
+}
+
 const SFX_LIMIT = 8;
 
 /**
@@ -1149,6 +1185,7 @@ export function layoutMangaText({ area, text, measure = defaultMangaMeasure, min
     const top = area.cy - (font + (lines.length - 1) * lineH) / 2;
     return {
       font,
+      overflow: true,
       lines: lines.map((line, index) => ({ text: line, x: (span.L + span.R) / 2, y: top + index * lineH + font / 2 })),
     };
   }
@@ -1413,8 +1450,10 @@ export function layoutMangaVertical({ area, text, minFont = 10, maxFont = 48 }) 
     return { top: area.top + a * step, bottom: area.top + (b + 1) * step };
   };
   const attempt = (font) => {
-    const pitch = font * 1.15;
-    const colW = font * 1.3;
+    // 描边约 font×0.1~0.18，1.15 会糊成一块；1.32 留给描边和一点空隙
+    const pitch = font * 1.32;
+    // 列距同理：相邻两列各有一侧描边
+    const colW = font * 1.48;
     const maxCols = Math.max(1, Math.floor((area.wide.R - area.wide.L) / colW) + 1);
     for (let n = 1; n <= Math.min(maxCols, chars.length); n += 1) {
       const xs = [];
@@ -1471,14 +1510,17 @@ export function layoutMangaVertical({ area, text, minFont = 10, maxFont = 48 }) 
     return null;
   };
   let best = null;
-  let bestScore = 0;
+  let bestScore = -Infinity;
   let first = 0;
   for (let font = maxFont; font >= minFont; font -= Math.max(0.5, font * 0.03)) {
     if (first && font < first * 0.75) break;
     const candidate = attempt(font);
     if (!candidate) continue;
     if (!first) first = font;
-    const value = font * (candidate.orphan ? 0.7 : 1);
+    // 贴近「最大可排」的八成：短句不撑满，描边也有余量；不低于下限
+    const ideal = Math.max(minFont, first * 0.8);
+    const closeness = 1 - Math.min(1, Math.abs(font - ideal) / Math.max(1, first * 0.35));
+    const value = closeness * (candidate.orphan ? 0.7 : 1);
     if (value > bestScore) {
       best = candidate;
       bestScore = value;
@@ -1496,10 +1538,15 @@ export function layoutMangaVertical({ area, text, minFont = 10, maxFont = 48 }) 
     && Math.abs(probeTop.L - probeBot.L) < 2
     && Math.abs(probeTop.R - probeBot.R) < 2
   );
+  // 气泡里：各列顶线对齐，整块上下居中
+  const tallest = font + (Math.max(...cols.map((col) => col.length)) - 1) * pitch;
+  const blockTop = area.cy - tallest / 2;
   cols.forEach((col, k) => {
     const height = font + (col.length - 1) * pitch;
     const centered = Math.max(ranges[k].top, Math.min(ranges[k].bottom - height, area.cy - height / 2));
-    const top = flat ? ranges[k].top : centered;
+    const top = area.center
+      ? Math.max(ranges[k].top, Math.min(ranges[k].bottom - height, blockTop))
+      : flat ? ranges[k].top : centered;
     col.forEach((ch, j) => {
       let x = xs[k];
       let y = top + j * pitch + font / 2;
@@ -1526,16 +1573,20 @@ function boxArea(rect, W, H, grow) {
   return { top: y0, bottom: y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, wide, flat: true, span: () => wide };
 }
 
-/** 原文一个字大约多大：不超过一行（一列）的宽度。译文最多放大 grow 倍。 */
-function fontRange(image, rect, text, grow) {
-  const chars = Math.max(1, [...String(text || '').replace(/\s+/g, '')].length);
+/** 原文一个字大约多大：不超过一行（一列）的宽度。译文最多放大 grow 倍；译文更长时压低上限。 */
+function fontRange(image, rect, text, grow, translation = '') {
+  const count = (s) => Math.max(1, [...String(s || '').replace(/\s+/g, '')].length);
+  const origChars = count(text);
+  const chars = Math.max(origChars, count(translation));
   const rw = rect.x1 - rect.x0;
   const rh = rect.y1 - rect.y0;
-  const glyph = Math.min(Math.sqrt((rw * rh) / chars), Math.min(rw, rh)) * 0.9;
+  const size = (n) => Math.min(Math.sqrt((rw * rh) / n), Math.min(rw, rh)) * 0.9;
+  const origGlyph = size(origChars);
+  const glyph = size(chars);
   const short = Math.min(image.width, image.height);
-  // 再小一号，嵌在页面上看着就是一粒芝麻。框装不下也不许低于这条线。
-  const minFont = Math.max(14, Math.round(short / 42));
-  const maxFont = Math.max(minFont, Math.min(Math.round(glyph * grow), Math.round(short * 0.12)));
+  // 下限跟原文走；上限在译文更长时按更长字数估，避免短原文配长译文仍用大号
+  const minFont = Math.max(10, Math.min(Math.round(short / 42), Math.round(origGlyph * 0.8)));
+  const maxFont = Math.max(minFont, Math.min(Math.round(glyph * grow), Math.round(short * 0.07)));
   return { minFont, maxFont };
 }
 
@@ -2223,7 +2274,23 @@ function eraseDetected(out, image, rect, clip = null) {
     // 外圈过半是同一种底色就算纯色底；渐变、网点到不了一半
     flat = ls.filter((v) => Math.abs(v - ringLum) <= 28).length / Math.max(1, ls.length) >= 0.5;
   }
-  const bgLum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+  let bgLum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+
+  // 每个像素只和附近一圈的底色比：渐变气泡、明暗交界上，整块一个底色会把底当成字，或把字当成底
+  // 窗口约一个半字宽：粗体字一个字格里墨也到不了一半
+  const radius = clampInt(Math.round(Math.min(rect.x1 - rect.x0, rect.y1 - rect.y0) * 0.75), 6, 48);
+  const local = localMedianLum(data, W, work, radius);
+  if (flat) {
+    let near = 0;
+    let total = 0;
+    for (let y = mask.y0; y < mask.y1; y += 1) {
+      for (let x = mask.x0; x < mask.x1; x += 1) {
+        total += 1;
+        if (Math.abs(local[(y - work.y0) * w + (x - work.x0)] - bgLum) <= 20) near += 1;
+      }
+    }
+    flat = near / Math.max(1, total) >= 0.9;
+  }
 
   // 框里和底色反差大的像素；从框边连进来的那些是框外的线，留着
   const ink = new Uint8Array(w * h);
@@ -2270,10 +2337,16 @@ function eraseDetected(out, image, rect, clip = null) {
       }
     }
   } else {
-    // 底色不匀（渐变、网点）时，底色本身也会被当成「墨」，又连着框边，不能按连通去留，否则字跟着底一起留下
-    const erase = ink;
-    // 深色底上的白字带一圈黑描边，描边和底色差不多亮，要多扩几像素一起擦掉，不然留下字的残影
-    const grown = dilate(erase, w, h, Math.max(2, Math.round(pad / 2)));
+    // 底色不匀（渐变、网点）：只擦和附近底色反差大的笔画，用紧挨着的底补，不整块挖空，免得糊成一团
+    const stroke = new Uint8Array(w * h);
+    for (let y = mask.y0; y < mask.y1; y += 1) {
+      for (let x = mask.x0; x < mask.x1; x += 1) {
+        const p = (y - work.y0) * w + (x - work.x0);
+        if (Math.abs(lumAt(data, (y * W + x) * 4) - local[p]) > 36) stroke[p] = 1;
+      }
+    }
+    // 白字的黑描边和深底差不多亮，扩几像素连描边一起擦
+    const grown = dilate(stroke, w, h, Math.max(2, Math.round(pad / 4)));
     const known = new Uint8Array(w * h);
     for (let y = 0; y < h; y += 1) {
       for (let x = 0; x < w; x += 1) {
@@ -2283,12 +2356,152 @@ function eraseDetected(out, image, rect, clip = null) {
       }
     }
     pushPullFill(out, W, work.x0, work.y0, w, h, grown, known, bg);
+    let sum = 0;
+    let n = 0;
+    for (let y = mask.y0; y < mask.y1; y += 1) {
+      for (let x = mask.x0; x < mask.x1; x += 1) {
+        sum += local[(y - work.y0) * w + (x - work.x0)];
+        n += 1;
+      }
+    }
+    bgLum = n ? sum / n : bgLum;
+    return { work: mask, bg, bgLum, hole: { x0: work.x0, y0: work.y0, w, h, mask: grown } };
   }
-  return { work: mask, bg, bgLum };
+  return { work: mask, bg, bgLum, hole: null };
+}
+
+/**
+ * 修复模型的输入：洞四周留一圈画面当参照。rgb 按通道分平面排；mask 0 = 要补，255 = 保留。
+ * 洞里一个要补的像素都没有时返回 null。
+ */
+export function inpaintCrop(plan, hole) {
+  const W = plan.width;
+  const H = plan.height;
+  const data = plan.data;
+  const m = Math.max(24, Math.round(Math.max(hole.w, hole.h) * 0.5));
+  const x0 = Math.max(0, hole.x0 - m);
+  const y0 = Math.max(0, hole.y0 - m);
+  const width = Math.min(W, hole.x0 + hole.w + m) - x0;
+  const height = Math.min(H, hole.y0 + hole.h + m) - y0;
+  const n = width * height;
+  const rgb = new Uint8Array(3 * n);
+  const mask = new Uint8Array(n).fill(255);
+  let erase = 0;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      const o = ((y0 + y) * W + x0 + x) * 4;
+      rgb[i] = data[o];
+      rgb[n + i] = data[o + 1];
+      rgb[2 * n + i] = data[o + 2];
+      const hx = x0 + x - hole.x0;
+      const hy = y0 + y - hole.y0;
+      if (hx >= 0 && hy >= 0 && hx < hole.w && hy < hole.h && hole.mask[hy * hole.w + hx]) {
+        mask[i] = 0;
+        erase += 1;
+      }
+    }
+  }
+  return erase ? { x0, y0, width, height, rgb, mask } : null;
+}
+
+/** 把修复结果贴回洞里，只动要补的像素 */
+export function applyInpaint(plan, crop, result) {
+  const { x0, y0, width, height, rgb, mask } = crop;
+  const n = width * height;
+  if (!result || result.length !== 3 * n) return false;
+  // 模型见过的多是彩色照片，会给黑白画凭空补出颜色；四周是灰的就只取亮度
+  let chroma = 0;
+  let known = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (!mask[i]) continue;
+    chroma += Math.abs(rgb[i] - rgb[n + i]) + Math.abs(rgb[n + i] - rgb[2 * n + i]);
+    known += 1;
+  }
+  const gray = chroma / Math.max(1, known) < 12;
+  const data = plan.data;
+  for (let i = 0; i < n; i += 1) {
+    if (mask[i]) continue;
+    const o = ((y0 + Math.floor(i / width)) * plan.width + x0 + (i % width)) * 4;
+    if (gray) {
+      const l = Math.round(0.299 * result[i] + 0.587 * result[n + i] + 0.114 * result[2 * n + i]);
+      data[o] = l;
+      data[o + 1] = l;
+      data[o + 2] = l;
+    } else {
+      data[o] = result[i];
+      data[o + 1] = result[n + i];
+      data[o + 2] = result[2 * n + i];
+    }
+  }
+  return true;
+}
+
+/** 扩展消息只能传 JSON，像素用 base64 带过去 */
+export function bytesToBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export function base64ToBytes(text) {
+  const s = atob(String(text || ''));
+  const bytes = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i += 1) bytes[i] = s.charCodeAt(i);
+  return bytes;
+}
+
+/** 每个像素附近 radius 范围里亮度的中位数。隔几格算一次、双线性插回，字占不到一半时就是底色。 */
+function localMedianLum(data, W, work, radius) {
+  const w = work.x1 - work.x0;
+  const h = work.y1 - work.y0;
+  const step = Math.max(2, Math.round(radius / 2));
+  const gw = Math.ceil(w / step) + 1;
+  const gh = Math.ceil(h / step) + 1;
+  const grid = new Float32Array(gw * gh);
+  const hist = new Int32Array(256);
+  for (let gy = 0; gy < gh; gy += 1) {
+    for (let gx = 0; gx < gw; gx += 1) {
+      const cx = work.x0 + Math.min(w - 1, gx * step);
+      const cy = work.y0 + Math.min(h - 1, gy * step);
+      hist.fill(0);
+      let n = 0;
+      for (let y = Math.max(work.y0, cy - radius); y < Math.min(work.y1, cy + radius + 1); y += 1) {
+        for (let x = Math.max(work.x0, cx - radius); x < Math.min(work.x1, cx + radius + 1); x += 1) {
+          hist[Math.round(lumAt(data, (y * W + x) * 4))] += 1;
+          n += 1;
+        }
+      }
+      let acc = 0;
+      let v = 0;
+      while (v < 255 && acc + hist[v] <= n / 2) {
+        acc += hist[v];
+        v += 1;
+      }
+      grid[gy * gw + gx] = v;
+    }
+  }
+  const outLum = new Float32Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    const sy = y / step;
+    const ya = Math.min(gh - 1, Math.floor(sy));
+    const yb = Math.min(gh - 1, ya + 1);
+    const fy = sy - ya;
+    for (let x = 0; x < w; x += 1) {
+      const sx = x / step;
+      const xa = Math.min(gw - 1, Math.floor(sx));
+      const xb = Math.min(gw - 1, xa + 1);
+      const fx = sx - xa;
+      const top = grid[ya * gw + xa] * (1 - fx) + grid[ya * gw + xb] * fx;
+      const bottom = grid[yb * gw + xa] * (1 - fx) + grid[yb * gw + xb] * fx;
+      outLum[y * w + x] = top * (1 - fy) + bottom * fy;
+    }
+  }
+  return outLum;
 }
 
 /** 检测出的字一段一块：擦掉原文，有气泡就借气泡内圈排字 */
-function planDetectedBlocks(image, out, regions) {
+function planDetectedBlocks(image, out, regions, holes = []) {
   const W = image.width;
   const H = image.height;
   const blocks = [];
@@ -2308,17 +2521,21 @@ function planDetectedBlocks(image, out, regions) {
       return { x0: box.x0 + dx, y0: box.y0 + dy, x1: box.x1 - dx, y1: box.y1 - dy };
     };
     const erased = eraseDetected(out, image, rect, bubble ? inset(bubble, 0.03) : null);
+    if (erased.hole) holes.push(erased.hole);
     let area;
     if (bubble) {
       // 椭圆气泡的内接矩形大约每边缩 15%；原文那块一定能放字，并进来
       const room = unionRect([inset(bubble, 0.15), rect]);
       const edge = inset(bubble, 0.06);
-      area = boxArea({
-        x0: Math.max(room.x0, edge.x0),
-        y0: Math.max(room.y0, edge.y0),
-        x1: Math.min(room.x1, edge.x1),
-        y1: Math.min(room.y1, edge.y1),
-      }, W, H, 0);
+      area = {
+        ...boxArea({
+          x0: Math.max(room.x0, edge.x0),
+          y0: Math.max(room.y0, edge.y0),
+          x1: Math.min(room.x1, edge.x1),
+          y1: Math.min(room.y1, edge.y1),
+        }, W, H, 0),
+        center: true,
+      };
     } else {
       area = boxArea(erased.work, W, H, 0.04);
     }
@@ -2328,13 +2545,64 @@ function planDetectedBlocks(image, out, regions) {
     blocks.push({
       members: [{ region, rect }],
       rect,
-      grow: bubble ? 1.7 : 1.3,
+      grow: 1,
       area,
       patch: erased.work,
       style,
     });
   }
+  // 排字范围不能伸进别的字块：相邻气泡、气泡外的独白挨得近时，译文会叠到一起
+  for (const block of blocks) {
+    block.area = avoidRects(block.area, block.rect, blocks.filter((other) => other !== block).map((other) => other.rect));
+  }
   return blocks;
+}
+
+/**
+ * 从排字范围里切掉别的字块：别的块在自己哪一侧，就把那一侧的边界收到它外面。
+ * 最多切到自己的原文框边上，原文那块总是留着。
+ */
+function avoidRects(area, own, others) {
+  let L = area.wide.L;
+  let R = area.wide.R;
+  let top = area.top;
+  let bottom = area.bottom;
+  const gap = 3;
+  for (const o of others) {
+    if (o.x1 <= L || o.x0 >= R || o.y1 <= top || o.y0 >= bottom) continue;
+    const cuts = [];
+    if (o.x1 <= own.x0 + 2) cuts.push(['L', o.x1 + gap, own.x0 - (o.x1 + gap)]);
+    if (o.x0 >= own.x1 - 2) cuts.push(['R', o.x0 - gap, (o.x0 - gap) - own.x1]);
+    if (o.y1 <= own.y0 + 2) cuts.push(['top', o.y1 + gap, own.y0 - (o.y1 + gap)]);
+    if (o.y0 >= own.y1 - 2) cuts.push(['bottom', o.y0 - gap, (o.y0 - gap) - own.y1]);
+    // 和自己的原文框交叠的不切：那是同一句话被拆开的另一半
+    if (!cuts.length) continue;
+    // 切掉损失最少的那一侧（留给自己的余量最大）
+    const [side, at] = cuts.sort((a, b) => b[2] - a[2])[0];
+    if (side === 'L') L = Math.max(L, Math.min(at, own.x0));
+    else if (side === 'R') R = Math.min(R, Math.max(at, own.x1));
+    else if (side === 'top') top = Math.max(top, Math.min(at, own.y0));
+    else bottom = Math.min(bottom, Math.max(at, own.y1));
+  }
+  if (L === area.wide.L && R === area.wide.R && top === area.top && bottom === area.bottom) return area;
+  if (R - L < 4 || bottom - top < 4) return area;
+  const wide = { L, R };
+  return {
+    ...area,
+    top,
+    bottom,
+    cx: (L + R) / 2,
+    cy: (top + bottom) / 2,
+    wide,
+    span: (y0, y1) => {
+      if (y1 <= top || y0 >= bottom) return null;
+      const s = area.span(Math.max(y0, top), Math.min(y1, bottom));
+      if (!s) return null;
+      const l = Math.max(s.L, L);
+      const r = Math.min(s.R, R);
+      return r > l ? { L: l, R: r } : null;
+    },
+  };
 }
 
 export function planMangaPage(image, regions, { measure: baseMeasure = defaultMangaMeasure } = {}) {
@@ -2346,7 +2614,9 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
   const groups = [];
   const detected = regions.filter((region) => region?.detected && region.translation);
   const guessed = regions.filter((region) => !region?.detected);
-  const blocks = planDetectedBlocks(image, out, detected);
+  // 擦字后底下是画、只能插值补的地方；调用方可以另用修复模型补得更自然
+  const holes = [];
+  const blocks = planDetectedBlocks(image, out, detected, holes);
   for (const { region, raw } of coverVerticalColumns(image, mergeMangaRegions(guessed))) {
     const rect = tightTextRect(image, raw);
     // 字列把框填满时，框里没有纸，四周扩几像素才能看到包着它的气泡
@@ -2407,7 +2677,7 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       blocks.push({
         members,
         rect,
-        grow: 1.1,
+        grow: 1,
         area: freeArea,
         patch: erased.work,
         style: erased.ringLum < 110
@@ -2444,7 +2714,7 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
         const piece = (text, area) => ({
           members: [{ region: { ...members[0].region, text, translation: text } }],
           rect,
-          grow: 1.7,
+          grow: 1.05,
           area,
           patch,
           style,
@@ -2456,7 +2726,7 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       blocks.push({
         members,
         rect: unionRect(members.map((m) => m.rect)),
-        grow: 1.7,
+        grow: 1.05,
         area: whole,
         patch,
         style,
@@ -2470,41 +2740,74 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       const anchor = { x: (rect.x0 + rect.x1) / 2, y: (rect.y0 + rect.y1) / 2 };
       const own = bubbleArea(bubble, win, anchor);
       const usable = own.bottom - own.top > (rect.y1 - rect.y0) * 0.4 && own.wide.R - own.wide.L > (rect.x1 - rect.x0) * 0.4;
-      blocks.push({ members: cluster, rect, grow: 1.7, area: usable ? own : clipArea(whole, rect), patch, style });
+      blocks.push({ members: cluster, rect, grow: 1.05, area: usable ? own : clipArea(whole, rect), patch, style });
     });
   }
-  const items = [];
-  for (const { members, rect, grow, area, patch, style } of blocks) {
+  const layoutBlock = ({ members, rect, grow, area }, cap = Infinity) => {
     const text = members.map((m) => m.region.text).join('');
     const translation = members.map((m) => m.region.translation).join('');
-    const { minFont, maxFont } = fontRange(image, rect, text, grow);
-    let layout = layoutMangaText({ area, text: translation, measure, minFont, maxFont });
-    // 原文是竖排的（字列又高又窄），译文也竖排。横排在宽气泡里字号更大，
-    // 但会把一列字铺成几行，白框上方空出来，拟声词胶囊就坐进去。
-    if ((rect.y1 - rect.y0) >= (rect.x1 - rect.x0) * 1.15) {
-      const vertical = layoutMangaVertical({ area, text: translation, minFont, maxFont });
-      if (vertical) layout = vertical;
+    const range = fontRange(image, rect, text, grow, translation);
+    const maxFont = Math.max(range.minFont, Math.min(range.maxFont, cap));
+    // 原文竖排，译文也竖排。字列又高又窄的是竖排；日文（有假名）除了一长条横行，几乎都是竖排，
+    // 几列并排的竖排字整体是扁的，不能按宽高比当成横排。
+    const rw = rect.x1 - rect.x0;
+    const rh = rect.y1 - rect.y0;
+    const wantVertical = rh >= rw * 1.15 || (/[\u3040-\u30ff]/.test(text) && rw < rh * 2);
+    // 排不下时再放宽一档字号下限，仍不行才让横排溢出
+    for (const minFont of [range.minFont, Math.max(9, Math.round(range.minFont * 0.75))]) {
+      const vertical = wantVertical ? layoutMangaVertical({ area, text: translation, minFont, maxFont }) : null;
+      if (vertical) return seatInside(area, vertical);
+      const flat = layoutMangaText({ area, text: translation, measure, minFont, maxFont });
+      if (flat && (!flat.overflow || minFont !== range.minFont)) return seatInside(area, flat);
     }
-    if (!layout) continue;
-    layout = seatInside(area, layout);
+    return null;
+  };
+  const textRectsOf = (layout, spill) => (layout.vertical
+    ? layout.glyphs.map((glyph) => ({
+      x0: Math.floor(glyph.x - layout.font * 0.6 - spill),
+      y0: Math.floor(glyph.y - layout.font * 0.6 - spill),
+      x1: Math.ceil(glyph.x + layout.font * 0.6 + spill),
+      y1: Math.ceil(glyph.y + layout.font * 0.6 + spill),
+    }))
+    : layout.lines.map((line) => {
+      const half = (measure(line.text) * layout.font) / 2;
+      return {
+        x0: Math.floor(line.x - half - spill),
+        y0: Math.floor(line.y - layout.font * 0.6 - spill),
+        x1: Math.ceil(line.x + half + spill),
+        y1: Math.ceil(line.y + layout.font * 0.6 + spill),
+      };
+    }));
+  const placed = blocks.map((block) => ({ block, layout: layoutBlock(block) })).filter((p) => p.layout);
+  // 同一页的字号应该差不多：个别块比大多数大出一截（画面上的独白、框估大了）时压回来
+  if (placed.length >= 3) {
+    const cap = median(placed.map((p) => p.layout.font)) * 1.25;
+    for (const p of placed) {
+      if (p.layout.font > cap) p.layout = layoutBlock(p.block, cap) || p.layout;
+    }
+  }
+  // 还叠在一起的两块，字大的那块缩小重排
+  const hits = (a, b) => a.some((r) => b.some((s) => Math.min(r.x1, s.x1) > Math.max(r.x0, s.x0) && Math.min(r.y1, s.y1) > Math.max(r.y0, s.y0)));
+  for (let round = 0; round < 4; round += 1) {
+    let changed = false;
+    for (let i = 0; i < placed.length; i += 1) {
+      for (let j = i + 1; j < placed.length; j += 1) {
+        if (!hits(textRectsOf(placed[i].layout, 0), textRectsOf(placed[j].layout, 0))) continue;
+        const big = placed[i].layout.font >= placed[j].layout.font ? placed[i] : placed[j];
+        const next = layoutBlock(big.block, big.layout.font * 0.85);
+        if (next && next.font < big.layout.font) {
+          big.layout = next;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  const items = [];
+  for (const { block: { members, patch, style }, layout } of placed) {
+    const translation = members.map((m) => m.region.translation).join('');
     const strokeWidth = Math.max(1.5, layout.font * style.ratio);
-    const spill = strokeWidth + 2;
-    const textRects = layout.vertical
-      ? layout.glyphs.map((glyph) => ({
-        x0: Math.floor(glyph.x - layout.font * 0.6 - spill),
-        y0: Math.floor(glyph.y - layout.font * 0.6 - spill),
-        x1: Math.ceil(glyph.x + layout.font * 0.6 + spill),
-        y1: Math.ceil(glyph.y + layout.font * 0.6 + spill),
-      }))
-      : layout.lines.map((line) => {
-        const half = (measure(line.text) * layout.font) / 2;
-        return {
-          x0: Math.floor(line.x - half - spill),
-          y0: Math.floor(line.y - layout.font * 0.6 - spill),
-          x1: Math.ceil(line.x + half + spill),
-          y1: Math.ceil(line.y + layout.font * 0.6 + spill),
-        };
-      });
+    const textRects = textRectsOf(layout, strokeWidth + 2);
     const bound = unionRect([patch, ...textRects]);
     items.push({
       type: members[0].region.type,
@@ -2525,7 +2828,7 @@ export function planMangaPage(image, regions, { measure: baseMeasure = defaultMa
       strokeWidth,
     });
   }
-  return { width: W, height: H, data: out, items };
+  return { width: W, height: H, data: out, items, holes };
 }
 
 function regionArea(region) {
@@ -2760,13 +3063,25 @@ function outcome(action, extra) {
 /**
  * 编排一页看图。complete 负责真正发请求。
  * 截断、JSON 不完整、detail 不被接受，三种重试不会叠加，总共最多两次。
+ * 有编号框时位置不靠模型，传了 onPartial 就流式接收，每写完一条就把已有的条目交出去先画。
  */
-export async function runMangaTranslation({ dataUrl, boxes = null, sourceLang = 'auto', targetLang = 'zh', complete }) {
+export async function runMangaTranslation({ dataUrl, boxes = null, sourceLang = 'auto', targetLang = 'zh', complete, onPartial = null }) {
   const state = { detail: 'high', strict: false, maxTokens: MANGA_LIMITS.maxTokens, attempt: 0 };
   let usage = null;
   while (state.attempt < 2) {
     state.attempt += 1;
     let result;
+    let shown = 0;
+    const onDelta = boxes && onPartial
+      ? (delta, full) => {
+        if (!String(delta).includes('}')) return;
+        const parsed = parseMangaRegions(completedMangaItems(full), { boxes });
+        const count = parsed.regions.length + parsed.sfx.length;
+        if (count <= shown) return;
+        shown = count;
+        onPartial({ regions: parsed.regions, sfx: parsed.sfx });
+      }
+      : undefined;
     try {
       result = await complete({
         dataUrl,
@@ -2776,6 +3091,7 @@ export async function runMangaTranslation({ dataUrl, boxes = null, sourceLang = 
         detail: state.detail || undefined,
         strict: state.strict,
         maxTokens: state.maxTokens,
+        onDelta,
       });
     } catch (err) {
       const code = String(err?.code || '');
