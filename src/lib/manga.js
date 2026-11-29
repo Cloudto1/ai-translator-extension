@@ -145,6 +145,11 @@ export function completedMangaItems(raw) {
 
 const SFX_LIMIT = 8;
 
+/** 去掉标点、符号、数字后不剩字；o、O 常被当成画出来的眼睛，也不算字 */
+function wordless(text) {
+  return /^[oOｏＯ]*$/u.test(String(text).replace(/[\p{P}\p{S}\p{N}\p{Z}\s]/gu, ''));
+}
+
 /**
  * 解析模型输出。缺字段和落在画面外的框会被丢掉。对白、旁白的框会扩 2%。
  * 拟声词不擦字、不嵌字，单独放在 sfx 里：译文、一句解读和原来的框（不扩），页面上只贴一个小标注。
@@ -165,6 +170,11 @@ export function parseMangaRegions(raw, { boxes = null } = {}) {
     const translation = String(item.translation ?? '').trim();
     if (!text || !translation) continue;
     const id = Number(item.id);
+    // 表情（o///o）、符号、光一串省略号：模型偶尔会「翻」成「脸红」之类，擦掉画就毁了；原样留着
+    if (wordless(text)) {
+      if (Number.isInteger(id) && id >= 1) used.add(id);
+      continue;
+    }
     const marked = boxes && Number.isInteger(id) && id >= 1 ? boxes[id - 1] : null;
     let box = null;
     let bubble = null;
@@ -2213,7 +2223,7 @@ export function claimBalloonSfx(image, regions, sfx) {
  * 底下是画（网点、背景）时，只擦和底色反差大的像素，用四周的颜色补。
  * 底色一样时，从框边伸进来的线（气泡轮廓、人物的线）连着框外，不是字，保留。
  */
-function eraseDetected(out, image, rect, clip = null) {
+function eraseDetected(out, image, rect, clip = null, chars = 0) {
   const W = image.width;
   const H = image.height;
   const data = image.data;
@@ -2278,8 +2288,19 @@ function eraseDetected(out, image, rect, clip = null) {
 
   // 每个像素只和附近一圈的底色比：渐变气泡、明暗交界上，整块一个底色会把底当成字，或把字当成底
   // 窗口约一个半字宽：粗体字一个字格里墨也到不了一半
-  const radius = clampInt(Math.round(Math.min(rect.x1 - rect.x0, rect.y1 - rect.y0) * 0.75), 6, 48);
-  const local = localMedianLum(data, W, work, radius);
+  // 几列字并排时短边不止一个字宽，按字数估字格；窗口太大跟不上陡的渐变
+  const side = Math.min(rect.x1 - rect.x0, rect.y1 - rect.y0);
+  const glyph = chars ? Math.min(side, Math.sqrt(((rect.x1 - rect.x0) * (rect.y1 - rect.y0)) / chars)) : side;
+  const radius = clampInt(Math.round(glyph * 0.75), 6, 48);
+  // 气泡的外接框四角在气泡外：渐变气泡的底色只看内切椭圆里的，轮廓和外面的画也不擦
+  const inOval = clip
+    ? (x, y) => {
+      const dx = (x + 0.5 - (clip.x0 + clip.x1) / 2) / Math.max(1, (clip.x1 - clip.x0) / 2);
+      const dy = (y + 0.5 - (clip.y0 + clip.y1) / 2) / Math.max(1, (clip.y1 - clip.y0) / 2);
+      return dx * dx + dy * dy <= 0.9;
+    }
+    : () => true;
+  const local = localMedianLum(data, W, work, radius, clip ? inOval : null);
   if (flat) {
     let near = 0;
     let total = 0;
@@ -2351,7 +2372,7 @@ function eraseDetected(out, image, rect, clip = null) {
     for (let y = 0; y < h; y += 1) {
       for (let x = 0; x < w; x += 1) {
         const i = y * w + x;
-        if (grown[i] && !inMask(x + work.x0, y + work.y0)) grown[i] = 0;
+        if (grown[i] && (!inMask(x + work.x0, y + work.y0) || !inOval(x + work.x0, y + work.y0))) grown[i] = 0;
         if (!grown[i]) known[i] = 1;
       }
     }
@@ -2452,7 +2473,7 @@ export function base64ToBytes(text) {
 }
 
 /** 每个像素附近 radius 范围里亮度的中位数。隔几格算一次、双线性插回，字占不到一半时就是底色。 */
-function localMedianLum(data, W, work, radius) {
+function localMedianLum(data, W, work, radius, inside = null) {
   const w = work.x1 - work.x0;
   const h = work.y1 - work.y0;
   const step = Math.max(2, Math.round(radius / 2));
@@ -2464,13 +2485,18 @@ function localMedianLum(data, W, work, radius) {
     for (let gx = 0; gx < gw; gx += 1) {
       const cx = work.x0 + Math.min(w - 1, gx * step);
       const cy = work.y0 + Math.min(h - 1, gy * step);
-      hist.fill(0);
       let n = 0;
-      for (let y = Math.max(work.y0, cy - radius); y < Math.min(work.y1, cy + radius + 1); y += 1) {
-        for (let x = Math.max(work.x0, cx - radius); x < Math.min(work.x1, cx + radius + 1); x += 1) {
-          hist[Math.round(lumAt(data, (y * W + x) * 4))] += 1;
-          n += 1;
+      // 只数 inside 里的；窗口整个落在外面时退回全数
+      for (const only of inside ? [inside, null] : [null]) {
+        hist.fill(0);
+        for (let y = Math.max(work.y0, cy - radius); y < Math.min(work.y1, cy + radius + 1); y += 1) {
+          for (let x = Math.max(work.x0, cx - radius); x < Math.min(work.x1, cx + radius + 1); x += 1) {
+            if (only && !only(x, y)) continue;
+            hist[Math.round(lumAt(data, (y * W + x) * 4))] += 1;
+            n += 1;
+          }
         }
+        if (n) break;
       }
       let acc = 0;
       let v = 0;
@@ -2520,7 +2546,7 @@ function planDetectedBlocks(image, out, regions, holes = []) {
       const dy = Math.round((box.y1 - box.y0) * share);
       return { x0: box.x0 + dx, y0: box.y0 + dy, x1: box.x1 - dx, y1: box.y1 - dy };
     };
-    const erased = eraseDetected(out, image, rect, bubble ? inset(bubble, 0.03) : null);
+    const erased = eraseDetected(out, image, rect, bubble ? inset(bubble, 0.03) : null, [...String(region.text || '').replace(/\s/g, '')].length);
     if (erased.hole) holes.push(erased.hole);
     let area;
     if (bubble) {
@@ -2575,8 +2601,28 @@ function avoidRects(area, own, others) {
     if (o.x0 >= own.x1 - 2) cuts.push(['R', o.x0 - gap, (o.x0 - gap) - own.x1]);
     if (o.y1 <= own.y0 + 2) cuts.push(['top', o.y1 + gap, own.y0 - (o.y1 + gap)]);
     if (o.y0 >= own.y1 - 2) cuts.push(['bottom', o.y0 - gap, (o.y0 - gap) - own.y1]);
-    // 和自己的原文框交叠的不切：那是同一句话被拆开的另一半
-    if (!cuts.length) continue;
+    if (!cuts.length) {
+      // 原文框本身交叠（双联气泡里斜着挨着的两句）：顺着交叠窄的方向从中间分开。
+      // 大半重合的多半是同一处字检测了两次，不切
+      const ox = Math.min(own.x1, o.x1) - Math.max(own.x0, o.x0);
+      const oy = Math.min(own.y1, o.y1) - Math.max(own.y0, o.y0);
+      const share = Math.min(
+        ox / Math.max(1, Math.min(own.x1 - own.x0, o.x1 - o.x0)),
+        oy / Math.max(1, Math.min(own.y1 - own.y0, o.y1 - o.y0)),
+      );
+      if (share >= 0.5) continue;
+      const dx = (o.x0 + o.x1 - own.x0 - own.x1) / 2;
+      const dy = (o.y0 + o.y1 - own.y0 - own.y1) / 2;
+      if (ox / Math.max(1, Math.abs(dx)) <= oy / Math.max(1, Math.abs(dy))) {
+        if (dx < 0) L = Math.max(L, (own.x0 + o.x1 + gap) / 2);
+        else R = Math.min(R, (o.x0 + own.x1 - gap) / 2);
+      } else if (dy < 0) {
+        top = Math.max(top, (own.y0 + o.y1 + gap) / 2);
+      } else {
+        bottom = Math.min(bottom, (o.y0 + own.y1 - gap) / 2);
+      }
+      continue;
+    }
     // 切掉损失最少的那一侧（留给自己的余量最大）
     const [side, at] = cuts.sort((a, b) => b[2] - a[2])[0];
     if (side === 'L') L = Math.max(L, Math.min(at, own.x0));

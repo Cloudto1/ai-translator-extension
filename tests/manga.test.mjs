@@ -129,6 +129,22 @@ test('pickMangaSurfaces 丢掉小图、露出来太少的图，重叠时留可�
   assert.deepEqual(pickMangaSurfaces([tiny, hidden, behind, front, beside]), ['front', 'beside']);
 });
 
+test('parseMangaRegions 原文没有字的框（画出来的表情、符号、光省略号）原样留着，不擦不画', () => {
+  const boxes = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ id: n, x0: 0.1 * n, y0: 0.1, x1: 0.1 * n + 0.05, y1: 0.2 }));
+  const raw = JSON.stringify([
+    { id: 1, type: 'dialogue', text: 'o///o', translation: '脸红' },
+    { id: 2, type: 'sfx', text: '0///0', translation: '脸红', note: '害羞' },
+    { id: 3, type: 'dialogue', text: '……', translation: '……' },
+    { id: 4, type: 'dialogue', text: '♡！？', translation: '♡！？' },
+    { id: 5, type: 'dialogue', text: '12人……', translation: '12个人……' },
+    { id: 6, type: 'dialogue', text: 'え', translation: '诶' },
+    { id: 7, type: 'dialogue', text: 'OK', translation: '好的' },
+  ]);
+  const parsed = parseMangaRegions(raw, { boxes });
+  assert.deepEqual(parsed.regions.map((r) => r.translation), ['12个人……', '诶', '好的']);
+  assert.equal(parsed.sfx.length, 0);
+});
+
 test('parseMangaRegions 拟声词单独放进 sfx：带译文和解读，不扩框；没翻译的、缺字段的丢掉', () => {
   const raw = JSON.stringify([
     { type: 'dialogue', text: 'こんにちは', translation: '你好', x: 0.5, y: 0.5, w: 0.2, h: 0.2 },
@@ -380,6 +396,54 @@ test('渐变气泡里的字整句擦掉，下半截灰底上的字也不留', ()
   }
 });
 
+test('上白下黑的椭圆渐变气泡：只擦两列字，气泡轮廓和底下的黑留着', () => {
+  const image = solidImage(200, 300, 255, 255, 255);
+  const oval = (x, y) => ((x + 0.5 - 100) / 60) ** 2 + ((y + 0.5 - 150) / 120) ** 2;
+  for (let y = 0; y < 300; y += 1) {
+    for (let x = 0; x < 200; x += 1) {
+      const d = oval(x, y);
+      if (d <= 1) {
+        const v = Math.round(250 - ((y - 30) / 240) * 220);
+        image.set(x, y, v, v, v);
+      } else if (d <= 1.12) {
+        image.set(x, y, 0, 0, 0);
+      }
+    }
+  }
+  for (const x of [78, 104]) {
+    for (const top of [60, 90]) glyphAt(image, x, top, 18, 0);
+    for (const top of [180, 210]) glyphAt(image, x, top, 18, 255);
+  }
+  const plan = planMangaPage(image, [{
+    type: 'dialogue', text: 'みえを\nはりました', translation: '是在逞强吧', detected: true,
+    x: 74 / 200, y: 56 / 300, w: 52 / 200, h: 176 / 300,
+    bubble: { x0: 40 / 200, y0: 30 / 300, x1: 160 / 200, y1: 270 / 300 },
+  }]);
+  assert.equal(plan.items.length, 1);
+  for (const [x, y] of [[87, 69], [113, 99], [87, 189], [113, 219]]) {
+    const before = lumOf(image.data, 200, 100, y);
+    const after = lumOf(plan.data, 200, x, y);
+    assert.ok(Math.abs(after - before) < 30, `(${x},${y}) 字没擦干净或底色不对：${after.toFixed(0)}，旁边底色 ${before.toFixed(0)}`);
+  }
+  // 原文框加边距伸到了椭圆外，那里的轮廓不能当字擦掉
+  let outline = 0;
+  let kept = 0;
+  for (let y = 48; y < 60; y += 1) {
+    for (let x = 66; x < 134; x += 1) {
+      const d = oval(x, y);
+      if (d <= 1 || d > 1.12) continue;
+      outline += 1;
+      if (lumOf(plan.data, 200, x, y) < 60) kept += 1;
+    }
+  }
+  assert.ok(outline >= 5 && kept / outline > 0.9, `气泡轮廓被擦掉了 ${kept}/${outline}`);
+  for (const y of [240, 248]) {
+    const before = lumOf(image.data, 200, 100, y);
+    const after = lumOf(plan.data, 200, 100, y);
+    assert.ok(after < before + 25, `y=${y} 气泡下半截的黑被补亮了：${after.toFixed(0)}，原来 ${before.toFixed(0)}`);
+  }
+});
+
 test('深色画面上的白字擦掉后补成深色，不被旁边的白边糊成灰', () => {
   const image = solidImage(200, 300, 255, 255, 255);
   // 左边是上浅下深的深色渐变画面，文字框右边紧贴着白色格子边
@@ -599,6 +663,48 @@ test('planMangaPage 同一气泡里上下拆开的框合成一段，不叠字', 
       assert.ok(!overlap, `两处字叠在一起 ${a.key}/${b.key}`);
     }
   }
+});
+
+function assertNoTextOverlap(plan) {
+  const boxes = plan.items.flatMap((item, n) => (item.vertical
+    ? item.glyphs.map((glyph) => ({ x0: glyph.x - item.font * 0.4, x1: glyph.x + item.font * 0.4, y0: glyph.y - item.font * 0.4, y1: glyph.y + item.font * 0.4, key: glyph.ch, n }))
+    : item.lines.map((line) => {
+      const half = (defaultMangaMeasure(line.text) * item.font) / 2;
+      return { x0: line.x - half, x1: line.x + half, y0: line.y - item.font * 0.4, y1: line.y + item.font * 0.4, key: line.text, n };
+    })));
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      const a = boxes[i];
+      const b = boxes[j];
+      if (a.n === b.n) continue;
+      const overlap = Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.y1, b.y1) > Math.max(a.y0, b.y0);
+      assert.ok(!overlap, `两处字叠在一起 ${a.key}/${b.key}`);
+    }
+  }
+}
+
+test('双联气泡里斜着挨在一起、框有一点交叠的两句话，各排各的不叠字', () => {
+  const W = 300;
+  const H = 300;
+  const image = solidImage(W, H, 120, 120, 120);
+  image.fill(38, 28, 282, 282, 0, 0, 0);
+  image.fill(40, 30, 280, 280, 255, 255, 255);
+  // 右上一句、左下一句，原文都是竖排；两个框在角上交叠几像素
+  for (const [x, y] of [[180, 56], [180, 80], [180, 104], [180, 128], [156, 56], [156, 80], [156, 104]]) glyphAt(image, x, y, 18, 0);
+  for (const [x, y] of [[132, 146], [132, 170], [132, 194], [132, 218], [108, 146], [108, 170], [108, 194]]) glyphAt(image, x, y, 18, 0);
+  const bubble = { x0: 40 / W, y0: 30 / H, x1: 280 / W, y1: 280 / H };
+  const plan = planMangaPage(image, [
+    {
+      type: 'dialogue', text: 'でも意外', translation: '不过再意外啊，外滨同学看起来像是很习惯和男人相处的样子。', detected: true,
+      x: 152 / W, y: 52 / H, w: 50 / W, h: 102 / H, bubble,
+    },
+    {
+      type: 'dialogue', text: '放課後', translation: '放学后竟然一个人待在那里。', detected: true,
+      x: 104 / W, y: 142 / H, w: 52 / W, h: 100 / H, bubble,
+    },
+  ]);
+  assert.equal(plan.items.length, 2);
+  assertNoTextOverlap(plan);
 });
 
 test('planMangaPage 鲜艳彩色的画面大字（标题、拟声词）不擦也不画', () => {
