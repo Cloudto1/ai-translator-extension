@@ -140,11 +140,6 @@ kbd {
   font-weight: 800; letter-spacing: -.01em;
 }
 .hero__lead { margin-top: 22px; font-size: 18px; color: var(--muted); max-width: 30em; }
-.hero__note {
-  margin-top: 18px; max-width: 34em; padding: 10px 14px;
-  font-size: 14.5px; line-height: 1.6; color: var(--text);
-  background: var(--bg-alt); border: 1px solid var(--line); border-radius: var(--radius-sm);
-}
 .hero__cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
 .hero__meta { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 22px; font-size: 14px; color: var(--muted); }
 .hero__meta li { display: flex; align-items: center; gap: 8px; }
