@@ -10,7 +10,7 @@
 <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
 <link rel="icon" type="image/png" sizes="48x48" href="icons/icon48.png">
 <link rel="apple-touch-icon" href="icons/icon128.png">
-<link rel="stylesheet" href="styles.css?v=20261202c">
+<link rel="stylesheet" href="styles.css?v=20261203">
 </head>
 <body>
 <a class="skip-link" href="#main">跳到主要内容</a>
@@ -228,29 +228,59 @@
   </section>
 
   <section class="section section--alt" id="manga" aria-labelledby="manga-title">
-    <div class="wrap split">
-      <div>
+    <div class="wrap">
+      <header class="sec-head">
         <p class="eyebrow">新功能 · 漫画翻译</p>
         <h2 class="h2" id="manga-title">字写回气泡里，格子还是原来的格子</h2>
         <p class="lead">漫画翻译刚加上。打开漫画页，点一次。对白和旁白换成你的目标语言，竖排贴着原来的字列，不另铺一块挡住画面。拟声词和效果字保持原样。翻到下一页会自动翻译，再点一次回到原图。</p>
-        <ul class="checks">
-          <li><svg class="icon" aria-hidden="true"><use href="#i-bubble" /></svg>气泡的形状留着，译文只占原来那几列字</li>
-          <li><svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>翻页不用再点，已经看过的页不重复请求</li>
-          <li><svg class="icon" aria-hidden="true"><use href="#i-shield" /></svg>画面只在你点翻译时发给你配置的模型，插件不保存这张图</li>
-        </ul>
-      </div>
+      </header>
       <figure class="manga-demo" data-demo="manga" data-view="after">
         <div class="reader__tools">
           <div class="seg" role="group" aria-label="切换漫画原文和译文">
             <button type="button" data-mode="before" aria-pressed="false">原文</button>
             <button type="button" data-mode="after" aria-pressed="true">译文</button>
           </div>
+          <span class="reader__lang">对白会换，拟声词不动</span>
         </div>
-        <div class="manga-demo__stage">
-          <p class="manga-bubble manga-bubble--before" lang="ja">この世界で諦めない</p>
-          <p class="manga-bubble manga-bubble--after" lang="zh-CN">这个世界里我不会放弃</p>
+        <div class="manga-board">
+          <article class="manga-card">
+            <h3>气泡里的字</h3>
+            <div class="manga-slot">
+              <p class="manga-bubble manga-bubble--before" lang="ja">この世界で諦めない</p>
+              <p class="manga-bubble manga-bubble--after" lang="zh-CN">这个世界里我不会放弃</p>
+            </div>
+            <p class="manga-card__d">译文只占原来那一列，气泡还在</p>
+          </article>
+          <article class="manga-card">
+            <h3>拟声词</h3>
+            <div class="manga-slot">
+              <p class="manga-sfx" lang="ja">ドン</p>
+            </div>
+            <p class="manga-card__d">效果字留在画面上，不擦也不翻</p>
+          </article>
+          <article class="manga-card">
+            <h3>翻到下一页</h3>
+            <div class="manga-sheets">
+              <div class="manga-sheet">
+                <span>12</span>
+                <div class="manga-slot manga-slot--sm">
+                  <p class="manga-bubble manga-bubble--sm manga-bubble--before" lang="ja">行く</p>
+                  <p class="manga-bubble manga-bubble--sm manga-bubble--after" lang="zh-CN">走吧</p>
+                </div>
+              </div>
+              <div class="manga-sheet">
+                <span>13</span>
+                <div class="manga-slot manga-slot--sm">
+                  <p class="manga-bubble manga-bubble--sm manga-bubble--before" lang="ja">待って</p>
+                  <p class="manga-bubble manga-bubble--sm manga-bubble--after" lang="zh-CN">等一下</p>
+                </div>
+              </div>
+            </div>
+            <p class="manga-card__d">翻过去就接着译，看过的页不再请求</p>
+          </article>
         </div>
-        <figcaption class="sr-only">示意：同一个气泡在原文和译文之间切换，气泡形状不变。</figcaption>
+        <p class="manga-foot"><svg class="icon" aria-hidden="true"><use href="#i-shield" /></svg>画面只在你点翻译时发给你配置的模型，插件不保存这张图</p>
+        <figcaption class="sr-only">示意：对白在原文和译文之间切换，拟声词保持不动，下一页也会被翻译。</figcaption>
       </figure>
     </div>
   </section>
