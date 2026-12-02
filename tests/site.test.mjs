@@ -231,7 +231,7 @@ test('实际渲染：关键文字与它真正所在的背景对比度 ≥ 4.5:1'
       }
       return '#ffffff';
     };
-    return ['#clone-cmd', '.cmd__copy', '.hero__lead', '.pair .t', '.use__d', '.field b', '.hint']
+    return ['#clone-cmd', '.cmd__copy', '.hero__lead', '.hero__note', '.tag', '.pair .t', '.use__d', '.field b', '.hint', '.footer__note']
       .map((sel) => { const el = document.querySelector(sel); return { sel, fg: hex(getComputedStyle(el).color), bg: bgOf(el) }; });
   });
   for (const { sel, fg, bg } of samples) {

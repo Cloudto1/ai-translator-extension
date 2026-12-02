@@ -10,7 +10,7 @@
 <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
 <link rel="icon" type="image/png" sizes="48x48" href="icons/icon48.png">
 <link rel="apple-touch-icon" href="icons/icon128.png">
-<link rel="stylesheet" href="styles.css?v=20261127a">
+<link rel="stylesheet" href="styles.css?v=20261202">
 </head>
 <body>
 <a class="skip-link" href="#main">跳到主要内容</a>
@@ -99,7 +99,8 @@
       <div class="hero__copy">
         <p class="eyebrow">Edge · Chrome 浏览器扩展</p>
         <h1 class="hero__title">任何外文网页，<br>一键读懂</h1>
-        <p class="hero__lead">整页双语对照、划词即译、长文总结，漫画对白写回气泡里。模型是你自己的，没有会员，也不用注册。</p>
+        <p class="hero__lead">整页双语对照、划词即译、长文总结，新加了漫画翻译，对白写回气泡里。模型是你自己的，没有会员，也不用注册。</p>
+        <p class="hero__note">此插件为个人制作，功能并不完善，还请见谅。</p>
         <div class="hero__cta">
           <a class="btn btn--primary" href="https://github.com/Cloudto1/ai-translator-extension/archive/refs/heads/main.zip">
             <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>下载扩展 ZIP
@@ -210,7 +211,7 @@
           <div class="use__art use__art--manga" aria-hidden="true">
             <p class="mini-bubble" lang="zh-CN">这个世界里我不会放弃</p>
           </div>
-          <h3 class="use__t">漫画翻译</h3>
+          <h3 class="use__t">漫画翻译 <span class="tag">新功能</span></h3>
           <p class="use__d">把对白和旁白换成译文，竖排只盖住原来的字。拟声词留着。翻页自动跟着翻，再点一次恢复原图。</p>
           <p class="keys"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>M</kbd></p>
         </article>
@@ -230,9 +231,9 @@
   <section class="section section--alt" id="manga" aria-labelledby="manga-title">
     <div class="wrap split">
       <div>
-        <p class="eyebrow">漫画</p>
+        <p class="eyebrow">新功能 · 漫画翻译</p>
         <h2 class="h2" id="manga-title">字写回气泡里，格子还是原来的格子</h2>
-        <p class="lead">打开漫画页，点一次。对白和旁白换成你的目标语言，竖排贴着原来的字列，不另铺一块挡住画面。拟声词和效果字保持原样。翻到下一页会自动翻译，再点一次回到原图。</p>
+        <p class="lead">漫画翻译刚加上。打开漫画页，点一次。对白和旁白换成你的目标语言，竖排贴着原来的字列，不另铺一块挡住画面。拟声词和效果字保持原样。翻到下一页会自动翻译，再点一次回到原图。</p>
         <ul class="checks">
           <li><svg class="icon" aria-hidden="true"><use href="#i-bubble" /></svg>气泡的形状留着，译文只占原来那几列字</li>
           <li><svg class="icon" aria-hidden="true"><use href="#i-bolt" /></svg>翻页不用再点，已经看过的页不重复请求</li>
@@ -357,6 +358,10 @@
       </header>
       <div class="faq__list">
         <details>
+          <summary>功能完善吗？</summary>
+          <p>此插件为个人制作，功能并不完善，还请见谅。漫画翻译是新加的，复杂画面上的排版和擦字偶尔还会出错。</p>
+        </details>
+        <details>
           <summary>要花钱吗？</summary>
           <p>插件本身免费开源。翻译调用的是你自己的模型服务，按服务商的价格计费；有翻译缓存，同样的句子不会重复扣 Token。</p>
         </details>
@@ -390,13 +395,14 @@
   <div class="wrap footer__inner">
     <p class="footer__brand">
       <img src="icons/icon48.png" alt="" width="24" height="24" decoding="async">
-      <span>AI 翻译助手</span><span class="footer__ver">v1.3.2</span>
+      <span>AI 翻译助手</span><span class="footer__ver">v1.4.0</span>
     </p>
     <nav class="footer__links" aria-label="页脚链接">
       <a href="https://github.com/Cloudto1/ai-translator-extension" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
       <a href="https://github.com/Cloudto1/ai-translator-extension/archive/refs/heads/main.zip">下载 ZIP</a>
       <a href="#top">回到顶部</a>
     </nav>
+    <p class="footer__note">此插件为个人制作，功能并不完善，还请见谅。</p>
   </div>
 </footer>
 
