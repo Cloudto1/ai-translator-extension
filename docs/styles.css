@@ -245,19 +245,20 @@ kbd {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   overflow: hidden;
 }
-.manga-demo .reader__tools { border-bottom: 1px solid var(--line); padding: 12px 16px 0; }
+.manga-demo .reader__tools { justify-content: center; border-bottom: 1px solid var(--line); padding: 8px 10px 0; }
+.manga-demo .seg button { min-height: 28px; padding: 0 8px; font-size: 12.5px; }
 .manga-demo__stage {
-  display: grid; place-items: center; width: fit-content; padding: 24px 28px 28px;
+  display: grid; place-items: center; width: 100%; padding: 12px 14px 14px;
   background:
     radial-gradient(circle at 50% 40%, rgba(107, 122, 255, .18), transparent 55%),
     var(--bg);
 }
 .manga-demo__stage > * { grid-area: 1 / 1; }
 .manga-bubble {
-  margin: 0; width: 148px; min-height: 210px; padding: 16px 12px;
+  margin: 0; width: max-content; padding: 12px 14px;
   writing-mode: vertical-rl; text-orientation: upright;
-  background: #f7f4ee; color: #1a1a1a; border-radius: 28px 28px 28px 8px;
-  font-weight: 700; font-size: 18px; letter-spacing: .08em; line-height: 1.2;
+  background: #f7f4ee; color: #1a1a1a; border-radius: 18px 18px 18px 7px;
+  font-weight: 700; font-size: 15px; letter-spacing: .06em; line-height: 1.15;
 }
 .manga-demo[data-view="after"] .manga-bubble--before,
 .manga-demo[data-view="before"] .manga-bubble--after { visibility: hidden; }
@@ -298,7 +299,7 @@ kbd {
 /* 模型与隐私 */
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 64px; align-items: center; }
 .checks { display: grid; gap: 12px; margin-top: 28px; }
-.checks li { display: flex; gap: 12px; font-size: 15.5px; }
+.checks li { display: flex; gap: 12px; min-width: 0; font-size: 15.5px; overflow-wrap: anywhere; }
 .checks .icon { color: var(--ok); margin-top: 3px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 28px; }
 .chips li {
