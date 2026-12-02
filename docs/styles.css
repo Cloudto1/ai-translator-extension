@@ -246,12 +246,13 @@ kbd {
 }
 
 .manga-demo {
+  justify-self: center; width: fit-content; max-width: 100%;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   overflow: hidden;
 }
-.manga-demo .reader__tools { border-bottom: 1px solid var(--line); }
+.manga-demo .reader__tools { border-bottom: 1px solid var(--line); padding: 12px 16px 0; }
 .manga-demo__stage {
-  display: grid; place-items: center; min-height: 280px; padding: 28px;
+  display: grid; place-items: center; width: fit-content; padding: 24px 28px 28px;
   background:
     radial-gradient(circle at 50% 40%, rgba(107, 122, 255, .18), transparent 55%),
     var(--bg);
